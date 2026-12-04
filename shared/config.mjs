@@ -63,6 +63,54 @@ export const MAX_PROFILES = 12
 export const MAX_NAME = 40
 export const MAX_NOTES = 280
 
+// ---- what the crab wears, and what it does ----
+
+// Add-ons are small pieces of pixel art worn on Clawd, one in each slot. The art of the built-in ones is in
+// wardrobe.mjs; here are only their ids, so this file needs no imports (a test proves the two agree).
+export const ADDON_SLOTS = ['head', 'eyes', 'neck', 'feet', 'hand']
+export const BUILTIN_ADDON_IDS = {
+  head: ['cap', 'beanie', 'wizard-hat', 'crown', 'headphones'],
+  eyes: ['glasses', 'sunglasses'],
+  neck: ['scarf', 'bow-tie'],
+  feet: ['boots', 'sneakers'],
+  hand: ['mug', 'flag'],
+}
+// A clip is a short animation played on the spot. A habit says when Mini does something: one trigger and a few steps.
+// A move is what a person makes and keeps: a name, a clip of its own if it needs one, and one habit.
+export const BUILTIN_CLIP_IDS = ['droop', 'fan', 'shake', 'cheer', 'shiver', 'yawn', 'look-around', 'hop', 'stretch']
+export const IDLE_HABIT_IDS = ['walk-taskbar', 'sit-window', 'hang-title', 'peek-edge', 'nap', 'watch-cursor']
+// What the PC itself reports. Each fires once when it becomes true; the readings never leave the bot.
+export const PC_TRIGGERS = ['battery-low', 'charger-in', 'charger-out', 'cpu-busy', 'memory-high', 'hot', 'disk-low',
+  'network-lost', 'network-back', 'welcome-back', 'late-night', 'window-gone']
+// What Claude is doing: a habit for one of these replaces the standard pose, on the spot.
+export const CLAUDE_TRIGGERS = ['thinking', 'working', 'done']
+export const TRIGGERS = ['idle', ...CLAUDE_TRIGGERS, ...PC_TRIGGERS]
+// One built-in reaction for each thing the PC reports.
+export const REACTION_IDS = PC_TRIGGERS.map(t => `react-${t}`)
+// The whole list of steps. Nothing else is a step, so a move can only move the bot, pose it and show a few words.
+export const STEPS = ['play', 'walk', 'sit', 'hang', 'peek', 'nap', 'wave', 'look-at-cursor', 'say', 'wait', 'home']
+export const PLACES = ['taskbar', 'window-top', 'screen-edge', 'cursor', 'home']
+// How often an idle habit plays: rarely, sometimes or often.
+export const OFTEN = ['rarely', 'sometimes', 'often']
+// The named skins as colours, for the look the runtime reports. 'claude' is rgb(215,119,87).
+export const SKIN_HEX = { claude: '#d77757', sunrise: '#f4a259', ocean: '#5aa9e6', forest: '#62b77f', berry: '#b76bc9', slate: '#8e9aaf' }
+export const MAX_ADDON_COLORS = 8
+export const ADDON_MAX_WIDTH = 28
+export const ADDON_MAX_HEIGHT = 21
+export const MAX_CUSTOM_ADDONS = 24
+export const MAX_MOVES = 32
+export const MAX_CLIP_STEPS = 40
+export const MAX_CLIP_PICTURES = 12
+export const MAX_HABIT_STEPS = 12
+export const MAX_SAY = 60
+
+// The parts of Clawd a clip poses, as Claude Code poses its mascot.
+const CLIP_EYES = ['open', 'left', 'right', 'closed', 'wink']
+const CLIP_ARMS = ['down', 'up', 'one-up']
+const CLIP_FEET = ['both', 'left', 'right']
+const BUILTIN_HABIT_IDS = [...IDLE_HABIT_IDS, ...REACTION_IDS]
+const MAX_PLAY_OFF = 64
+
 export const defaultProfile = (id = 'default', name = 'Mini') => ({
   id,
   name,
@@ -72,13 +120,20 @@ export const defaultProfile = (id = 'default', name = 'Mini') => ({
   position: { anchor: 'bottom-right' },
   panel: { width: 380, replyHeight: 150, autoFit: false },
   personality: { tone: 'neutral', notes: '' },
+  // The bot's own add-ons (ids "my-..."), what it wears in each slot, the moves it was taught, and whether it plays
+  // around when nothing is happening, how often, and which built-in moves are switched off.
+  addons: [],
+  wearing: {},
+  moves: [],
+  play: { on: true, often: 'sometimes', off: [] },
 })
 
 // 2: Claude Code's own look is the default. A stored version 1 is migrated (see normalizeConfig).
 // 3: sound effects mean something now (the chime when the bot hears its name), and are on unless the person turns them off.
 // 4: a bot can have pixel art of its own and colours of its own, and there are two more shortcuts. A copy written by
 //    an earlier version cannot hold these (see keepWhatACopyCannotHold).
-export const CONFIG_VERSION = 4
+// 5: add-ons, moves and play in each bot, the PC status beside them.
+export const CONFIG_VERSION = 5
 
 export const defaultConfig = () => ({
   version: CONFIG_VERSION,
@@ -102,6 +157,9 @@ export const defaultConfig = () => ({
   assistant: { session: false, offered: false, model: '', permissions: 'auto' },
   // The limits of computer control. Each task still needs the person's own yes in the bot.
   computer: { level: 'step', stopKey: DEFAULT_STOP_KEY, blockedApps: [], maxActions: 150, maxMinutes: 20 },
+  // The PC's status: the small strip of numbers beside the bot (off until asked for), and whether the bot reacts to
+  // what the PC reports. The readings themselves are never stored, sent or logged.
+  status: { strip: false, react: true },
   // Whether the companion was running when the person last started or stopped it.
   wasRunning: false,
 })
@@ -177,6 +235,253 @@ export const checkSprite = raw => {
   const filled = frames.idle[0].join('').replace(/\./g, '').length
   if (filled < 12) return { error: 'The idle picture is almost empty. Draw the bot with palette keys; "." is nothing.' }
   return { sprite: { width, height, palette, frames } }
+}
+
+const isRec = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+const whole = (value, min, max) => Number.isInteger(value) && value >= min && value <= max
+const extraKey = (value, allowed) => Object.keys(value).find(k => !allowed.includes(k))
+const quoted = value => String(value).slice(0, 20)
+const ID = /^[a-z0-9-]{1,40}$/
+const ID_RULE = 'id is 1 to 40 lowercase letters, digits or "-".'
+// What plain text never holds: control characters (line breaks and tabs among them), the line and paragraph separators,
+// < and > (no markup), and the invisible characters that turn text round or hide in it.
+const NOT_PLAIN = /[\u0000-\u001f\u007f-\u009f<>\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/
+/** Plain text on one line, 1 to `max` characters after trimming (runs of spaces made one), or null. Refused, never stripped. */
+export const plainText = (raw, max) => {
+  if (typeof raw !== 'string' || NOT_PLAIN.test(raw)) return null
+  const value = raw.replace(/\s+/g, ' ').trim()
+  return value !== '' && value.length <= max ? value : null
+}
+const NAME_RULE = `name is plain text of 1 to ${MAX_NAME} characters on one line, with no < or >.`
+
+/** Where an add-on reaches past the canvas: Clawd's grid with 6 rows of headroom above and 2 cells either side (columns -2..25, rows -6..14). */
+const overhang = (slot, [x, y], w, h) => {
+  // head, eyes, neck from the grid's top-left; hand from the right arm's top-left, (21, 2) up and (21, 6) down;
+  // feet from each leg's top-left, (4|7|15|18, 12).
+  const [left, top, right, bottom] =
+    slot === 'hand' ? [21 + x, 2 + y, 21 + x + w, 6 + y + h] : slot === 'feet' ? [4 + x, 12 + y, 18 + x + w, 12 + y + h] : [x, y, x + w, y + h]
+  if (top < -6) return 'reaches above the 6 rows of headroom: move "at" down or make the art shorter.'
+  if (bottom > 15) return 'reaches below Clawd\'s feet: move "at" up or make the art shorter.'
+  if (left < -2) return 'reaches more than 2 cells past Clawd\'s left side: move "at" right or make the art narrower.'
+  if (right > 26) return 'reaches more than 2 cells past Clawd\'s right side: move "at" left or make the art narrower.'
+  return null
+}
+
+/**
+ * An add-on, checked: `{ addon }` in its one form, or `{ error }` saying exactly what is wrong.
+ *
+ *   id        ^[a-z0-9-]{1,40}$ (a person's own start "my-")      name   1 to 40 characters
+ *   slot      head, eyes, neck, feet or hand                       palette   1 to 8 colours, as a sprite's
+ *   art       rows of palette keys ("." or a space for nothing), all as long as the first, 28 wide and 21 high at most
+ *   at        [column, row] of its top-left cell on Clawd's grid (see overhang for what it is measured from)
+ */
+export const checkAddon = raw => {
+  if (!isRec(raw)) return { error: 'An add-on is { id, name, slot, palette, art, at }.' }
+  const extra = extraKey(raw, ['id', 'name', 'slot', 'palette', 'art', 'at'])
+  if (extra !== undefined) return { error: `An add-on has "${quoted(extra)}", which is not part of an add-on.` }
+  const { id, slot, art, at } = raw
+  if (typeof id !== 'string' || !ID.test(id)) return { error: ID_RULE }
+  const name = plainText(raw.name, MAX_NAME)
+  if (name === null) return { error: NAME_RULE }
+  if (!ADDON_SLOTS.includes(slot)) return { error: `slot is one of: ${ADDON_SLOTS.join(', ')}.` }
+  const entries = Object.entries(rec(raw.palette))
+  if (entries.length === 0) return { error: 'palette names at least one colour, such as { "a": "#2f6fdf" }.' }
+  if (entries.length > MAX_ADDON_COLORS) return { error: `An add-on has ${MAX_ADDON_COLORS} colours at most.` }
+  const palette = {}
+  for (const [key, value] of entries) {
+    if (!/^[A-Za-z0-9]$/.test(key)) return { error: `A palette key is one letter or digit, not "${quoted(key)}".` }
+    const colour = hexColor(value)
+    if (!colour) return { error: `Palette colour "${key}" must be written like #3fa7d6.` }
+    palette[key] = colour
+  }
+  if (!Array.isArray(art) || art.length === 0) return { error: `art is a picture: 1 to ${ADDON_MAX_HEIGHT} rows of palette keys, all the same length.` }
+  if (art.length > ADDON_MAX_HEIGHT) return { error: `art has ${art.length} rows; an add-on is ${ADDON_MAX_HEIGHT} high at most.` }
+  const rows = []
+  for (const [y, row] of art.entries()) {
+    if (typeof row !== 'string' || row.length === 0) return { error: `art row ${y + 1} is not a row of palette keys.` }
+    if (row.length > ADDON_MAX_WIDTH) return { error: `art row ${y + 1} is ${row.length} characters; an add-on is ${ADDON_MAX_WIDTH} wide at most.` }
+    if (row.length !== art[0].length) return { error: `art row ${y + 1} is ${row.length} characters; every row is ${art[0].length} (the first row's length).` }
+    const clean = row.replace(/ /g, '.')
+    const bad = [...clean].find(ch => ch !== '.' && !(ch in palette))
+    if (bad) return { error: `art row ${y + 1} uses "${bad}", which is not in the palette. Use a palette key, or "." for nothing.` }
+    rows.push(clean)
+  }
+  if (rows.join('').replace(/\./g, '') === '') return { error: 'The art is empty. Draw the add-on with palette keys; "." is nothing.' }
+  if (!Array.isArray(at) || at.length !== 2 || !at.every(n => Number.isInteger(n))) return { error: 'at is [column, row]: two whole numbers, where the top-left cell of the art goes.' }
+  const off = overhang(slot, at, rows[0].length, rows.length)
+  if (off) return { error: `The ${name.toLowerCase()} ${off}` }
+  return { addon: { id, name, slot, palette, art: rows, at: [at[0], at[1]] } }
+}
+
+/** A clip of a bot with its own sprite: pictures in that sprite's grid and palette. */
+const checkPictures = (raw, sprite) => {
+  const extra = extraKey(raw, ['pictures'])
+  if (extra === 'steps') return { error: 'This bot has its own sprite: its clip is "pictures" in its own grid, not "steps".' }
+  if (extra !== undefined) return { error: `clip has "${quoted(extra)}", which is not part of a clip.` }
+  const { pictures } = raw
+  if (!Array.isArray(pictures) || pictures.length === 0) return { error: `clip.pictures is a list of 1 to ${MAX_CLIP_PICTURES} pictures.` }
+  if (pictures.length > MAX_CLIP_PICTURES) return { error: `A clip has ${MAX_CLIP_PICTURES} pictures at most.` }
+  const { width, height, palette } = sprite
+  const out = []
+  for (const [n, picture] of pictures.entries()) {
+    const where = `clip.pictures[${n + 1}]`
+    if (!isRec(picture)) return { error: `${where} is { "rows": [...], "ms": 200 }.` }
+    const extra = extraKey(picture, ['rows', 'ms'])
+    if (extra !== undefined) return { error: `${where} has "${quoted(extra)}", which is not part of a picture.` }
+    const given = picture.rows
+    if (!Array.isArray(given) || given.length !== height) return { error: `${where} has ${Array.isArray(given) ? given.length : 0} rows; every picture has ${height} (the sprite's height).` }
+    const rows = []
+    for (const [y, row] of given.entries()) {
+      if (typeof row !== 'string' || row.length !== width) return { error: `${where} row ${y + 1} is ${typeof row === 'string' ? row.length : 0} characters; every row is ${width} (the sprite's width).` }
+      const clean = row.replace(/ /g, '.')
+      const bad = [...clean].find(ch => ch !== '.' && !(ch in palette))
+      if (bad) return { error: `${where} row ${y + 1} uses "${bad}", which is not in the palette. Use a palette key, or "." for nothing.` }
+      rows.push(clean)
+    }
+    if (!whole(picture.ms, 60, 2000)) return { error: `${where}.ms is a whole number from 60 to 2000.` }
+    out.push({ rows, ms: picture.ms })
+  }
+  return { clip: { pictures: out } }
+}
+
+/**
+ * A clip, checked: `{ clip }` in its one form, or `{ error }`. For Clawd (no sprite) it is poses made of Clawd's parts:
+ *
+ *   { "steps": [ { "eyes": "left", "arms": "down", "feet": "left", "lift": 0, "lean": -1, "ms": 150 }, ... ] }
+ *   eyes open, left, right, closed, wink;  arms down, up, one-up;  feet both, left, right;  lift 0..3;  lean -2..2 (cells);
+ *   ms 60..2000. Every key but ms may be left out (open, down, both, 0, 0). 40 steps at most.
+ *
+ * For a bot with its own sprite it is up to 12 pictures in that sprite's grid: { "pictures": [ { "rows": [...], "ms": 200 } ] }.
+ */
+export const checkClip = (raw, sprite) => {
+  if (!isRec(raw)) return { error: sprite ? 'clip is { "pictures": [ { "rows": [...], "ms": 200 } ] }.' : 'clip is { "steps": [ { "eyes": "open", "arms": "down", "feet": "both", "lift": 0, "lean": 0, "ms": 150 } ] }.' }
+  if (sprite) return checkPictures(raw, sprite)
+  const extra = extraKey(raw, ['steps'])
+  if (extra === 'pictures') return { error: 'This bot is Clawd: its clip is "steps", poses made of its parts, not "pictures".' }
+  if (extra !== undefined) return { error: `clip has "${quoted(extra)}", which is not part of a clip.` }
+  const { steps } = raw
+  if (!Array.isArray(steps) || steps.length === 0) return { error: `clip.steps is a list of 1 to ${MAX_CLIP_STEPS} poses.` }
+  if (steps.length > MAX_CLIP_STEPS) return { error: `A clip has ${MAX_CLIP_STEPS} steps at most.` }
+  const out = []
+  for (const [n, step] of steps.entries()) {
+    const where = `clip.steps[${n + 1}]`
+    if (!isRec(step)) return { error: `${where} is a pose, such as { "eyes": "left", "ms": 150 }.` }
+    const extra = extraKey(step, ['eyes', 'arms', 'feet', 'lift', 'lean', 'ms'])
+    if (extra !== undefined) return { error: `${where} has "${quoted(extra)}", which is not part of a step.` }
+    const pose = { eyes: step.eyes ?? 'open', arms: step.arms ?? 'down', feet: step.feet ?? 'both', lift: step.lift ?? 0, lean: step.lean ?? 0, ms: step.ms }
+    const bad = oneOf(`${where}.eyes`, pose.eyes, CLIP_EYES) ?? oneOf(`${where}.arms`, pose.arms, CLIP_ARMS) ?? oneOf(`${where}.feet`, pose.feet, CLIP_FEET)
+    if (bad) return { error: bad }
+    if (!whole(pose.lift, 0, 3)) return { error: `${where}.lift is a whole number from 0 to 3.` }
+    if (!whole(pose.lean, -2, 2)) return { error: `${where}.lean is a whole number from -2 to 2.` }
+    if (!whole(pose.ms, 60, 2000)) return { error: `${where}.ms is a whole number from 60 to 2000.` }
+    out.push(pose)
+  }
+  return { clip: { steps: out } }
+}
+
+const SAY_RULE = `say is plain text of 1 to ${MAX_SAY} characters on one line.`
+
+/** One step of a habit, checked. `n` counts from 1. */
+const checkStep = (step, n, hasOwnClip) => {
+  const where = `steps[${n}]`
+  if (!isRec(step)) return { error: `${where} is a step, such as { "do": "wait", "ms": 1000 }.` }
+  if (typeof step.do !== 'string') return { error: `${where} needs "do": one of ${STEPS.join(', ')}.` }
+  if (!STEPS.includes(step.do)) return { error: `"${quoted(step.do)}" is not a step. The steps are: ${STEPS.join(', ')}.` }
+  const allowed = step.do === 'play' ? ['do', 'clip', 'times'] : step.do === 'walk' ? ['do', 'to'] : step.do === 'say' ? ['do', 'text'] : step.do === 'home' ? ['do'] : ['do', 'ms']
+  const extra = extraKey(step, allowed)
+  if (extra !== undefined) return { error: `${where} has "${quoted(extra)}", which is not part of a step.` }
+  switch (step.do) {
+    case 'play': {
+      if (step.clip === 'own' && !hasOwnClip) return { error: `This move has no clip of its own: add "clip", or play a built-in one (${BUILTIN_CLIP_IDS.join(', ')}).` }
+      if (step.clip !== 'own' && !BUILTIN_CLIP_IDS.includes(step.clip)) return { error: `play.clip is "own" (the move's own clip) or a built-in one: ${BUILTIN_CLIP_IDS.join(', ')}.` }
+      const times = step.times ?? 1
+      if (!whole(times, 1, 10)) return { error: 'play.times is a whole number from 1 to 10.' }
+      return { step: { do: 'play', clip: step.clip, times } }
+    }
+    case 'walk': {
+      const bad = oneOf('walk.to', step.to, PLACES)
+      return bad ? { error: bad } : { step: { do: 'walk', to: step.to } }
+    }
+    case 'say': {
+      const said = plainText(step.text, MAX_SAY)
+      return said === null ? { error: SAY_RULE } : { step: { do: 'say', text: said } }
+    }
+    case 'wait':
+      return whole(step.ms, 100, 15000) ? { step: { do: 'wait', ms: step.ms } } : { error: 'wait.ms is a whole number from 100 to 15000.' }
+    case 'home':
+      return { step: { do: 'home' } }
+    default: {
+      // sit, hang, peek, nap, wave, look-at-cursor: a pose held for a time.
+      const ms = step.ms ?? 3000
+      return whole(ms, 500, 15000) ? { step: { do: step.do, ms } } : { error: `${step.do}.ms is a whole number from 500 to 15000.` }
+    }
+  }
+}
+
+/**
+ * A habit, checked: `{ habit }` in its one form, or `{ error }`. One trigger (TRIGGERS) and 1 to 12 steps (STEPS):
+ *
+ *   { "trigger": "idle", "steps": [ { "do": "walk", "to": "taskbar" }, { "do": "play", "clip": "own", "times": 2 },
+ *                                   { "do": "say", "text": "Smooth." }, { "do": "wait", "ms": 1500 }, { "do": "home" } ] }
+ *
+ * A habit for thinking, working or done has exactly one step, play. `hasOwnClip` says whether "own" names a clip.
+ */
+export const checkHabit = (raw, { hasOwnClip = false } = {}) => {
+  if (!isRec(raw)) return { error: 'habit is { "trigger": "idle", "steps": [ ... ] }.' }
+  const extra = extraKey(raw, ['trigger', 'steps'])
+  if (extra !== undefined) return { error: `habit has "${quoted(extra)}", which is not part of a habit.` }
+  const bad = oneOf('habit.trigger', raw.trigger, TRIGGERS)
+  if (bad) return { error: bad }
+  const { steps } = raw
+  if (!Array.isArray(steps) || steps.length === 0) return { error: `habit.steps is a list of 1 to ${MAX_HABIT_STEPS} steps.` }
+  if (steps.length > MAX_HABIT_STEPS) return { error: `A habit has ${MAX_HABIT_STEPS} steps at most.` }
+  if (CLAUDE_TRIGGERS.includes(raw.trigger) && (steps.length !== 1 || rec(steps[0]).do !== 'play')) return { error: `A habit for ${raw.trigger} has exactly one step: play.` }
+  const out = []
+  for (const [i, step] of steps.entries()) {
+    const checked = checkStep(step, i + 1, hasOwnClip)
+    if ('error' in checked) return checked
+    out.push(checked.step)
+  }
+  return { habit: { trigger: raw.trigger, steps: out } }
+}
+
+/**
+ * A move, checked against the bot that keeps it: `{ move }` or `{ error }`. A move is a name, whether it is on, a clip of its
+ * own if it plays one (Clawd's poses, or pictures in the bot's own grid when it is drawn from its own sprite), and a habit.
+ */
+export const checkMove = (raw, profile) => {
+  if (!isRec(raw)) return { error: 'A move is { name, clip, habit }.' }
+  const extra = extraKey(raw, ['id', 'name', 'on', 'clip', 'habit'])
+  if (extra !== undefined) return { error: `A move has "${quoted(extra)}", which is not part of a move.` }
+  if ('id' in raw && (typeof raw.id !== 'string' || !ID.test(raw.id))) return { error: ID_RULE }
+  const name = plainText(raw.name, MAX_NAME)
+  if (name === null) return { error: NAME_RULE }
+  const on = raw.on ?? true
+  if (typeof on !== 'boolean') return { error: 'on is true or false.' }
+  let clip
+  if (raw.clip !== undefined && raw.clip !== null) {
+    const checked = checkClip(raw.clip, rec(profile).avatar === CUSTOM_AVATAR ? rec(profile).sprite : undefined)
+    if ('error' in checked) return checked
+    clip = checked.clip
+  }
+  if (raw.habit === undefined || raw.habit === null) return { error: 'A move needs "habit": when it plays, and its steps.' }
+  const checked = checkHabit(raw.habit, { hasOwnClip: clip !== undefined })
+  if ('error' in checked) return checked
+  return { move: { ...('id' in raw ? { id: raw.id } : {}), name, on, ...(clip ? { clip } : {}), habit: checked.habit } }
+}
+
+/**
+ * The look the runtime reports with its state, ready to draw: the character, its body colour as a hex, the bot's own sprite
+ * if it is drawn from one, and the full art of what Clawd wears (at most one per slot, in slot order). Only Clawd wears add-ons.
+ */
+export const lookFor = (profile, builtinAddons) => {
+  const skin = SKIN_HEX[profile.appearance?.skin] ?? hexColor(profile.appearance?.skin) ?? SKIN_HEX.claude
+  if (profile.avatar === CUSTOM_AVATAR && profile.sprite) return { avatar: CUSTOM_AVATAR, skin, sprite: profile.sprite, worn: [] }
+  if (profile.avatar !== 'clawd') return { avatar: profile.avatar, skin, worn: [] }
+  const wearing = rec(profile.wearing)
+  const all = [...(Array.isArray(builtinAddons) ? builtinAddons : []), ...(Array.isArray(profile.addons) ? profile.addons : [])]
+  const worn = ADDON_SLOTS.map(slot => all.find(a => a.slot === slot && a.id === wearing[slot])).filter(a => a !== undefined)
+  return { avatar: 'clawd', skin, worn }
 }
 
 const MODIFIER_NAMES = { ctrl: 'Ctrl', control: 'Ctrl', alt: 'Alt', option: 'Alt', shift: 'Shift', win: 'Win', windows: 'Win', super: 'Win', meta: 'Win' }
@@ -275,7 +580,37 @@ export const normalizeProfile = (raw, index = 0, legacyPosition) => {
       tone: pick(personality.tone, TONES, base.personality.tone),
       notes: text(personality.notes, MAX_NOTES, ''),
     },
+    ...normalizeWardrobe(p, sprite),
   }
+}
+
+/** Whether a bot can wear this add-on in this slot: a built-in one made for the slot, or one of its own. */
+const canWear = (addons, slot, id) => (BUILTIN_ADDON_IDS[slot] ?? []).includes(id) || addons.some(a => a.id === id && a.slot === slot)
+
+/** A bot's add-ons, what it wears, its moves and its play, as stored: whatever fails its checker is dropped, quietly, as bad pixel art is. */
+const normalizeWardrobe = (p, sprite) => {
+  const addons = []
+  for (const raw of Array.isArray(p.addons) ? p.addons : []) {
+    if (addons.length === MAX_CUSTOM_ADDONS) break
+    const checked = checkAddon(raw)
+    if ('addon' in checked && checked.addon.id.startsWith('my-') && !addons.some(a => a.id === checked.addon.id)) addons.push(checked.addon)
+  }
+  const given = rec(p.wearing)
+  const wearing = {}
+  for (const slot of ADDON_SLOTS) if (typeof given[slot] === 'string' && canWear(addons, slot, given[slot])) wearing[slot] = given[slot]
+  const moves = []
+  for (const raw of Array.isArray(p.moves) ? p.moves : []) {
+    if (moves.length === MAX_MOVES) break
+    // A move is checked against the grid its clip was made for, so one taught to the bot's own sprite is kept while the
+    // bot wears another character (it keeps its sprite then too).
+    const pictures = rec(rec(raw).clip).pictures !== undefined
+    const checked = checkMove(raw, pictures && sprite ? { avatar: CUSTOM_AVATAR, sprite } : { avatar: 'clawd' })
+    const id = 'move' in checked ? checked.move.id : undefined
+    if (id !== undefined && !BUILTIN_HABIT_IDS.includes(id) && !moves.some(m => m.id === id)) moves.push(checked.move)
+  }
+  const play = rec(p.play)
+  const off = Array.isArray(play.off) ? [...new Set(play.off.filter(id => BUILTIN_HABIT_IDS.includes(id)))].slice(0, MAX_PLAY_OFF) : []
+  return { addons, wearing, moves, play: { on: bool(play.on, true), often: pick(play.often, OFTEN, 'sometimes'), off } }
 }
 
 /**
@@ -285,7 +620,8 @@ export const normalizeProfile = (raw, index = 0, legacyPosition) => {
  */
 const upgradeFactoryLook = (raw, version) => {
   const p = rec(raw)
-  if (version === CONFIG_VERSION) return raw
+  // From version 2 on, that look was chosen by the person.
+  if (Number(version) >= 2) return raw
   const a = rec(p.appearance)
   const isFactory = p.avatar === 'blob' && a.skin === 'sunrise' && (a.accent === 'blue' || a.accent === undefined)
   return isFactory ? { ...p, avatar: 'clawd', appearance: { ...a, skin: 'claude', accent: 'claude' } } : raw
@@ -309,6 +645,7 @@ export const normalizeConfig = raw => {
   const hotkey = rec(c.hotkey)
   const live = rec(c.live)
   const assistant = rec(c.assistant)
+  const status = rec(c.status)
   return {
     version: CONFIG_VERSION,
     revision: num(c.revision, 0, Number.MAX_SAFE_INTEGER, 0),
@@ -353,6 +690,7 @@ export const normalizeConfig = raw => {
       permissions: pick(assistant.permissions, SESSION_PERMISSIONS, base.assistant.permissions),
     },
     computer: normalizeComputer(c.computer, base.computer),
+    status: { strip: bool(status.strip, base.status.strip), react: bool(status.react, base.status.react) },
     wasRunning: bool(c.wasRunning, base.wasRunning),
   }
 }
@@ -360,22 +698,31 @@ export const normalizeConfig = raw => {
 /**
  * A whole copy of the settings, as Claude Code's side sends it, with what that copy cannot hold kept from the settings
  * as they stand. A Claude Code session that was opened before an update still runs the older code, shares the stored
- * settings with newer sessions, and writes them back without a bot's own art, its own colours or the newer shortcuts.
+ * settings with newer sessions, and writes them back without a bot's own art, its own colours, the newer shortcuts, a
+ * bot's add-ons, clothes, moves and play, or the PC status.
  * Its silence about those is not a wish to remove them.
  *
  * Pixel art is only ever removed with its bot (or by a change asked for in the bot itself), so a copy that lacks the art
  * of a bot that has some is taken for such a copy, whatever version it says it is.
+ *
+ * Nothing on Claude Code's side changes a bot's add-ons, clothes, moves or play, or the PC status: only the bot does
+ * (and a design's Use it, there). So for every bot these settings already have, those, and the PC status, are kept as
+ * they stand whatever version the copy says it is: an older session's copy can reach here through the shared store
+ * marked as the current version. The one exception is settings that have never taken a change (revision 0: the
+ * runtime started without its file), which hold nothing of the person's yet and are filled from the copy.
  */
 export const keepWhatACopyCannotHold = (incoming, current) => {
   const c = rec(incoming)
   const isOld = !(Number(c.version) >= CONFIG_VERSION)
+  const keepOwn = isOld || current.revision > 0
   const base = defaultProfile()
   const profiles = (Array.isArray(c.profiles) ? c.profiles : []).map(raw => {
     const p = rec(raw)
     const mine = current.profiles.find(q => q.id === p.id)
     if (!mine) return raw
+    const own = keepOwn ? { addons: mine.addons, wearing: mine.wearing, moves: mine.moves, play: mine.play } : {}
     const isLossy = isOld || (mine.sprite !== undefined && (p.sprite === undefined || p.sprite === null))
-    if (!isLossy) return raw
+    if (!isLossy) return keepOwn ? { ...p, ...own } : raw
     const a = rec(p.appearance)
     const kept = (now, was, fallback) => (hexColor(was) && now === fallback ? was : now)
     return {
@@ -384,6 +731,7 @@ export const keepWhatACopyCannotHold = (incoming, current) => {
       // The older code reads "custom" as the default character, so that is what it sends back.
       avatar: mine.avatar === CUSTOM_AVATAR && p.avatar === base.avatar ? CUSTOM_AVATAR : p.avatar,
       appearance: { ...a, skin: kept(a.skin, mine.appearance.skin, base.appearance.skin), accent: kept(a.accent, mine.appearance.accent, base.appearance.accent) },
+      ...own,
     }
   })
   const keys = rec(c.hotkey)
@@ -391,6 +739,8 @@ export const keepWhatACopyCannotHold = (incoming, current) => {
     ...c,
     profiles,
     ...(isOld ? { hotkey: { ...keys, summarize: keys.summarize ?? current.hotkey.summarize, terminal: keys.terminal ?? current.hotkey.terminal } } : {}),
+    // Nor the PC status; a copy that has none at all says nothing about it either.
+    ...(keepOwn || !isRec(c.status) ? { status: current.status } : {}),
   }
 }
 
@@ -422,12 +772,19 @@ export const checkName = (config, name, exceptId) => {
   return { name: clean }
 }
 
-const slug = name =>
+const slug = (name, fallback = 'bot') =>
   name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
-    .slice(0, 24) || 'bot'
+    .slice(0, 24) || fallback
+
+/** `base`, or `base-2`, `base-3` … whichever is not taken yet. */
+const freshAmong = (base, taken) => {
+  let id = base
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`
+  return id
+}
 
 const freshId = (config, name) => {
   let id = slug(name)
@@ -549,10 +906,161 @@ export const adoptBot = (config, profile) => {
   return { config: { ...config, profiles, activeProfileId: made.id }, message: existing ? `${made.name} has its new look.` : `Created ${made.name} and switched to it.` }
 }
 
+// ---- moves and add-ons designed from the person's words ----
+
+const MOVES_FULL = `A bot keeps ${MAX_MOVES} moves at most. The person can delete one in Customize > Moves.`
+const ADDONS_FULL = `A bot keeps ${MAX_CUSTOM_ADDONS} add-ons of its own at most. The person can delete one in Customize > Dress up.`
+const FOR_THE_CRAB = 'Add-ons are for the crab. This bot has its own look: describe the hat in its design instead (design_bot).'
+
+/** The bot a design is for: the one named, or the bot on the screen. */
+const botFor = (config, name) => {
+  const query = typeof name === 'string' ? name.trim() : ''
+  if (query === '') return { profile: activeProfile(config) }
+  const profile = findProfile(config, query)
+  return profile ? { profile } : { error: `There is no bot called "${query.slice(0, MAX_NAME)}". The bots are: ${config.profiles.map(p => p.name).join(', ')}.` }
+}
+
+/** One of a bot's own moves or add-ons, by its name (any case) or its id. */
+const ownNamed = (list, query) => list.find(item => item.id === query || item.name.toLowerCase() === query.toLowerCase())
+const ownList = (list, what) => (list.length ? `Its own ${what} are: ${list.map(item => item.name).join(', ')}.` : 'It has none yet.')
+
+/** A profile changed by `change`, read back through the same rules as stored settings. */
+const withProfile = (config, id, change) => ({ ...config, profiles: config.profiles.map(p => (p.id === id ? normalizeProfile(change(p)) : p)) })
+
+/**
+ * A move as it was designed from the person's words, checked: `{ move, profileId, isNew }`, or `{ error }`. Nothing is
+ * changed here; adoptMove does that, after the person has seen it played.
+ *
+ *   bot       the name of the bot it is for (default: the one on the screen)
+ *   name      what it is called;  replace   the name of one of that bot's own moves, to change it
+ *   clip      its own clip, if it plays one (checkClip);  habit   when it plays, and its steps (checkHabit)
+ */
+export const designMove = (config, spec) => {
+  const s = rec(spec)
+  const found = botFor(config, s.bot)
+  if ('error' in found) return found
+  const { profile } = found
+  const replace = typeof s.replace === 'string' ? s.replace.trim() : ''
+  const target = replace === '' ? undefined : ownNamed(profile.moves, replace)
+  if (replace !== '' && !target) return { error: `${profile.name} has no move of its own called "${replace.slice(0, MAX_NAME)}". ${ownList(profile.moves, 'moves')}` }
+  if (!target && profile.moves.length >= MAX_MOVES) return { error: MOVES_FULL }
+  const name = s.name ?? target?.name
+  const id = target?.id ?? freshAmong(slug(typeof name === 'string' ? name : '', 'move'), [...profile.moves.map(m => m.id), ...BUILTIN_HABIT_IDS])
+  const checked = checkMove({ id, name, on: target?.on ?? true, ...(s.clip !== undefined && s.clip !== null ? { clip: s.clip } : {}), habit: s.habit }, profile)
+  if ('error' in checked) return checked
+  return { move: checked.move, profileId: profile.id, isNew: !target }
+}
+
+/** Keeps a designed move with its bot: it is added, or takes the place of the one with its id. */
+export const adoptMove = (config, profileId, move) => {
+  const profile = config.profiles.find(p => p.id === profileId)
+  if (!profile) return { error: 'No such bot.' }
+  const checked = checkMove(move, profile)
+  if ('error' in checked) return checked
+  const made = checked.move
+  if (made.id === undefined) return { error: ID_RULE }
+  if (BUILTIN_HABIT_IDS.includes(made.id)) return { error: `"${made.id}" is a built-in move. Give this one an id of its own.` }
+  const existing = profile.moves.some(m => m.id === made.id)
+  if (!existing && profile.moves.length >= MAX_MOVES) return { error: MOVES_FULL }
+  const moves = existing ? profile.moves.map(m => (m.id === made.id ? made : m)) : [...profile.moves, made]
+  return {
+    config: withProfile(config, profile.id, p => ({ ...p, moves })),
+    message: existing ? `${profile.name}'s move ${made.name} is changed.` : `${profile.name} learned a new move: ${made.name}.`,
+  }
+}
+
+/**
+ * An add-on as it was designed from the person's words, checked: `{ addon, profileId, isNew }`, or `{ error }`. Its id is
+ * "my-" and its name. Only Clawd wears add-ons.
+ *
+ *   bot, name, replace   as for a move;  slot, palette, art, at   as checkAddon takes them
+ */
+export const designAddon = (config, spec) => {
+  const s = rec(spec)
+  const found = botFor(config, s.bot)
+  if ('error' in found) return found
+  const { profile } = found
+  if (profile.avatar !== 'clawd') return { error: FOR_THE_CRAB }
+  const replace = typeof s.replace === 'string' ? s.replace.trim() : ''
+  const target = replace === '' ? undefined : ownNamed(profile.addons, replace)
+  if (replace !== '' && !target) return { error: `${profile.name} has no add-on of its own called "${replace.slice(0, MAX_NAME)}". ${ownList(profile.addons, 'add-ons')}` }
+  if (!target && profile.addons.length >= MAX_CUSTOM_ADDONS) return { error: ADDONS_FULL }
+  const name = s.name ?? target?.name
+  const id = target?.id ?? freshAmong(`my-${slug(typeof name === 'string' ? name : '', 'addon')}`, profile.addons.map(a => a.id))
+  const checked = checkAddon({ id, name, slot: s.slot, palette: s.palette, art: s.art, at: s.at })
+  if ('error' in checked) return checked
+  return { addon: checked.addon, profileId: profile.id, isNew: !target }
+}
+
+/** Keeps a designed add-on with its bot, and puts it on, in its slot. */
+export const adoptAddon = (config, profileId, addon) => {
+  const profile = config.profiles.find(p => p.id === profileId)
+  if (!profile) return { error: 'No such bot.' }
+  if (profile.avatar !== 'clawd') return { error: FOR_THE_CRAB }
+  const checked = checkAddon(addon)
+  if ('error' in checked) return checked
+  const made = checked.addon
+  if (!made.id.startsWith('my-')) return { error: 'The id of an add-on of the person\'s own starts with "my-".' }
+  const existing = profile.addons.some(a => a.id === made.id)
+  if (!existing && profile.addons.length >= MAX_CUSTOM_ADDONS) return { error: ADDONS_FULL }
+  const addons = existing ? profile.addons.map(a => (a.id === made.id ? made : a)) : [...profile.addons, made]
+  return {
+    config: withProfile(config, profile.id, p => ({ ...p, addons, wearing: { ...p.wearing, [made.slot]: made.id } })),
+    message: `${profile.name} is wearing the ${made.name.toLowerCase()}.`,
+  }
+}
+
+// ---- dressing up, and switching moves, one change at a time ----
+
+const addonName = (profile, id) => profile.addons.find(a => a.id === id)?.name.toLowerCase() ?? id.replace(/-/g, ' ')
+
+const wearAddon = (config, slot, id) => {
+  if (!ADDON_SLOTS.includes(slot)) return { error: `slot is one of: ${ADDON_SLOTS.join(', ')}.` }
+  const profile = activeProfile(config)
+  if (id === null || id === undefined) {
+    const was = profile.wearing[slot]
+    const { [slot]: _gone, ...rest } = profile.wearing
+    return { config: withProfile(config, profile.id, p => ({ ...p, wearing: rest })), message: was ? `Took off the ${addonName(profile, was)}.` : 'Nothing was worn there.' }
+  }
+  if (typeof id !== 'string' || !canWear(profile.addons, slot, id)) return { error: `There is no ${slot} add-on called "${quoted(id)}".` }
+  return { config: withProfile(config, profile.id, p => ({ ...p, wearing: { ...p.wearing, [slot]: id } })), message: `${profile.name} is wearing the ${addonName(profile, id)}.` }
+}
+
+/** A built-in move is switched off by its id in `play.off`; a move of the person's own has its own `on`. */
+const switchMove = (config, id, on) => {
+  if (typeof on !== 'boolean') return { error: 'on is true or false.' }
+  const profile = activeProfile(config)
+  if (BUILTIN_HABIT_IDS.includes(id)) {
+    const off = on ? profile.play.off.filter(x => x !== id) : [...new Set([...profile.play.off, id])]
+    return { config: withProfile(config, profile.id, p => ({ ...p, play: { ...p.play, off } })), message: `The built-in move ${id} is ${on ? 'on' : 'off'}.` }
+  }
+  const move = profile.moves.find(m => m.id === id)
+  if (!move) return { error: `${profile.name} has no move "${quoted(id)}".` }
+  return { config: withProfile(config, profile.id, p => ({ ...p, moves: p.moves.map(m => (m.id === id ? { ...m, on } : m)) })), message: `${move.name} is ${on ? 'on' : 'off'}.` }
+}
+
+const deleteMove = (config, id) => {
+  if (BUILTIN_HABIT_IDS.includes(id)) return { error: 'A built-in move cannot be deleted. Switch it off instead.' }
+  const profile = activeProfile(config)
+  const move = profile.moves.find(m => m.id === id)
+  if (!move) return { error: `${profile.name} has no move "${quoted(id)}".` }
+  return { config: withProfile(config, profile.id, p => ({ ...p, moves: p.moves.filter(m => m.id !== id) })), message: `Deleted the move ${move.name}.` }
+}
+
+/** Deleting an add-on of the person's own also takes it off. */
+const deleteAddon = (config, id) => {
+  const profile = activeProfile(config)
+  if (Object.values(BUILTIN_ADDON_IDS).some(ids => ids.includes(id))) return { error: 'A built-in add-on cannot be deleted.' }
+  const addon = profile.addons.find(a => a.id === id)
+  if (!addon) return { error: `${profile.name} has no add-on of its own called "${quoted(id)}".` }
+  const wearing = Object.fromEntries(Object.entries(profile.wearing).filter(([, worn]) => worn !== id))
+  return { config: withProfile(config, profile.id, p => ({ ...p, addons: p.addons.filter(a => a.id !== id), wearing })), message: `Deleted the ${addon.name.toLowerCase()}.` }
+}
+
 /** Why a profile patch is not acceptable, or null. A patch names only what changes. */
 export const checkPatch = patch => {
   const p = rec(patch)
-  const known = ['name', 'avatar', 'sprite', 'appearance', 'animation', 'position', 'panel', 'personality']
+  const known = ['name', 'avatar', 'sprite', 'appearance', 'animation', 'position', 'panel', 'personality', 'play', 'wearing']
   const extra = Object.keys(p).find(k => !known.includes(k))
   if (extra) return `Unknown setting "${extra}".`
   if ('name' in p && typeof p.name !== 'string') return 'Name must be text.'
@@ -599,6 +1107,23 @@ export const checkPatch = patch => {
     if (bad) return bad
   }
   if ('notes' in s && (typeof s.notes !== 'string' || s.notes.length > MAX_NOTES)) return `Notes are text of ${MAX_NOTES} characters at most.`
+  if ('play' in p) {
+    if (!isRec(p.play)) return 'play is { "on": true, "often": "sometimes" }.'
+    const extra = extraKey(p.play, ['on', 'often'])
+    if (extra !== undefined) return `Unknown setting "play.${quoted(extra)}".`
+    if ('on' in p.play && typeof p.play.on !== 'boolean') return 'Play around is on or off.'
+    if ('often' in p.play) {
+      const bad = oneOf('How often', p.play.often, OFTEN)
+      if (bad) return bad
+    }
+  }
+  if ('wearing' in p) {
+    if (!isRec(p.wearing)) return 'wearing is an add-on id for each slot, or null for none, such as { "head": "cap" }.'
+    for (const [slot, id] of Object.entries(p.wearing)) {
+      if (!ADDON_SLOTS.includes(slot)) return `slot is one of: ${ADDON_SLOTS.join(', ')}.`
+      if (id !== null && (typeof id !== 'string' || !ID.test(id))) return `wearing.${slot} is the id of an add-on, or null for none.`
+    }
+  }
   return null
 }
 
@@ -608,6 +1133,10 @@ export const patchProfile = (config, id, patch) => {
   if (!profile) return { error: 'No such bot.' }
   const bad = checkPatch(patch)
   if (bad) return { error: bad }
+  // What it is to wear has to be one of the add-ons made for that slot.
+  for (const [slot, id] of Object.entries(rec(patch.wearing))) {
+    if (id !== null && !canWear(profile.addons, slot, id)) return { error: `There is no ${slot} add-on called "${quoted(id)}".` }
+  }
   let next = config
   if (typeof patch.name === 'string' && patch.name.trim() !== profile.name) {
     const renamed = renameProfile(config, id, patch.name)
@@ -626,6 +1155,9 @@ export const patchProfile = (config, id, patch) => {
     position: patch.position ?? profile.position,
     panel: { ...profile.panel, ...rec(patch.panel) },
     personality: { ...profile.personality, ...rec(patch.personality) },
+    // null takes a slot off.
+    wearing: Object.fromEntries(Object.entries({ ...profile.wearing, ...rec(patch.wearing) }).filter(([, worn]) => worn !== null)),
+    play: { ...profile.play, ...rec(patch.play) },
   }
   return {
     config: { ...next, profiles: next.profiles.map(p => (p.id === id ? normalizeProfile(merged) : p)) },
@@ -633,7 +1165,15 @@ export const patchProfile = (config, id, patch) => {
   }
 }
 
-const SETTINGS_KEYS = ['sound', 'notifications', 'startup', 'display', 'hotkey', 'computer', 'live', 'assistant', 'onboarded', 'visible']
+const SETTINGS_KEYS = ['sound', 'notifications', 'startup', 'display', 'hotkey', 'computer', 'live', 'assistant', 'status', 'onboarded', 'visible']
+
+/** Why a change to the PC status cannot be made, or null. */
+const checkStatus = patch => {
+  const s = rec(patch)
+  if ('strip' in s && typeof s.strip !== 'boolean') return 'Show PC status is on or off.'
+  if ('react' in s && typeof s.react !== 'boolean') return 'React to my PC is on or off.'
+  return null
+}
 
 const HOTKEY_LABELS = {
   toggle: 'the hide/show shortcut',
@@ -704,7 +1244,7 @@ export const patchSettings = (config, patch) => {
   const p = rec(patch)
   const extra = Object.keys(p).find(k => !SETTINGS_KEYS.includes(k))
   if (extra) return { error: `Unknown setting "${extra}".` }
-  const bad = checkHotkeys(config, p.hotkey) ?? checkComputer(config, p.computer) ?? checkLive(p.live) ?? checkAssistant(p.assistant)
+  const bad = checkHotkeys(config, p.hotkey) ?? checkComputer(config, p.computer) ?? checkLive(p.live) ?? checkAssistant(p.assistant) ?? checkStatus(p.status)
   if (bad) return { error: bad }
   const merged = {
     ...config,
@@ -718,6 +1258,7 @@ export const patchSettings = (config, patch) => {
     computer: { ...config.computer, ...rec(p.computer) },
     live: { ...config.live, ...rec(p.live) },
     assistant: { ...config.assistant, ...rec(p.assistant) },
+    status: { ...config.status, ...rec(p.status) },
   }
   return { config: normalizeConfig(merged), message: 'Settings updated.' }
 }
@@ -725,6 +1266,8 @@ export const patchSettings = (config, patch) => {
 /**
  * One change asked for over the runtime's interface (`POST /v1/config/apply`),
  * by the floating UI: { op: 'create' | 'select' | 'rename' | 'delete' | 'update' | 'settings' | 'move' | 'resize', ... }.
+ * For the bot on the screen: { op: 'wear', slot, id } (id null takes the slot off), { op: 'switch-move', id, on },
+ * { op: 'delete-move', id }, { op: 'delete-addon', id } (which also takes it off).
  */
 export const applyOp = (config, op) => {
   const o = rec(op)
@@ -745,6 +1288,14 @@ export const applyOp = (config, op) => {
       return patchProfile(config, config.activeProfileId, { position: { anchor: 'custom', x: o.x, y: o.y } })
     case 'resize':
       return patchProfile(config, config.activeProfileId, { panel: { width: o.width, replyHeight: o.replyHeight } })
+    case 'wear':
+      return wearAddon(config, o.slot, o.id)
+    case 'switch-move':
+      return switchMove(config, o.id, o.on)
+    case 'delete-move':
+      return deleteMove(config, o.id)
+    case 'delete-addon':
+      return deleteAddon(config, o.id)
     default:
       return { error: 'Unknown change.' }
   }

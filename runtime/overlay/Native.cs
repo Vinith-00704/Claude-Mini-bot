@@ -68,6 +68,9 @@ namespace MiniBot
         [DllImport("user32.dll")]
         public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
 
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
+
         [DllImport("dwmapi.dll")]
         public static extern int DwmFlush();
 
@@ -145,6 +148,81 @@ namespace MiniBot
                 return ok ? tm.tmHeight + tm.tmExternalLeading : font.Height;
             }
         }
+
+        // ---- where the bot may stand (Places.cs): windows as rectangles and stacking order, nothing else of them ----
+
+        public const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
+        public const int WS_CAPTION = 0x00C00000;
+
+        [DllImport("user32.dll")]
+        public static extern bool IsZoomed(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hwnd, int index);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetShellWindow();
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GUITHREADINFO
+        {
+            public int cbSize, flags;
+            public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+            public RECT rcCaret;
+        }
+
+        /// <summary>The caret of the thread in front (thread 0): where the person is typing, to keep clear of it.</summary>
+        [DllImport("user32.dll")]
+        public static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+
+        [DllImport("user32.dll")]
+        public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+
+        /// <summary>2 busy (a full-screen program), 3 Direct3D full screen, 4 presentation mode; others are free.</summary>
+        [DllImport("shell32.dll")]
+        public static extern int SHQueryUserNotificationState(out int state);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct APPBARDATA
+        {
+            public int cbSize;
+            public IntPtr hWnd;
+            public uint uCallbackMessage, uEdge;
+            public RECT rc;
+            public IntPtr lParam;
+        }
+
+        public const uint ABM_GETTASKBARPOS = 5;
+
+        [DllImport("shell32.dll")]
+        public static extern UIntPtr SHAppBarMessage(uint message, ref APPBARDATA data);
+
+        public const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
+
+        [DllImport("user32.dll")]
+        public static extern bool SystemParametersInfo(uint action, uint param, out int value, uint winIni);
+
+        [DllImport("kernel32.dll")]
+        public static extern ulong GetTickCount64();
+
+        // ---- the PC's status (Sensors.cs) ----
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MEMORYSTATUSEX
+        {
+            public uint dwLength, dwMemoryLoad;
+            public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+        }
+
+        /// <summary>How much memory the PC has and how much is free; set dwLength to the struct's size first.</summary>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX status);
 
         public const int EM_GETLINECOUNT = 0xBA;
 

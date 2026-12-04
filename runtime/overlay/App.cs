@@ -42,7 +42,7 @@ namespace MiniBot
         readonly Timer frame = new Timer();
         BotWindow bot;
         PanelWindow panel;
-        SettingsWindow settings;
+        CustomizeWindow settings;
         NoActivateForm badge;
         Label badgeLabel;
         NotifyIcon tray;
@@ -90,9 +90,11 @@ namespace MiniBot
         Hotkey summarizeKey;
         string summarizeKeyWanted;
         bool summarizing;
-        // The preview of a bot that was designed from a description, shown with its question.
+        // The preview of a bot, a move or an add-on designed from the person's words, shown with its question.
         PreviewWindow preview;
         string previewId;
+        // Teaching in words: the small window that only sends a prompt, as one typed in the panel goes.
+        TeachWindow teach;
         string lastAnnouncement;
         // Showing where: the character goes to the spot, and comes back.
         DateTime pointUntil = DateTime.MinValue;
@@ -128,6 +130,28 @@ namespace MiniBot
         bool reviewVoice;   // what was just heard is waiting for the person to read, edit and send: nothing is sent by itself
         bool onboardingShown;
         bool silentEnd;
+        // Moves: Mini leaves its spot when nothing is happening. Home is where PlaceBot puts it or the person drops it.
+        MovePlayer player;
+        Bubble bubble;
+        Point homeLocation;
+        List<MoveDef> moveList;
+        string moveKey;
+        DateTime checkScreenAt = DateTime.MinValue, checkPowerAt = DateTime.MinValue;
+        bool fullScreen, lowBattery, animationsOff;
+        // The PC's status: its readings (taken off the window thread, one round at a time, and kept in this process
+        // alone), the triggers that react to them, the reactions waiting for Mini, the strip and the panel.
+        static readonly bool Practising = Environment.GetEnvironmentVariable("MINI_BOT_PRACTICE") == "1";
+        Sensors sensors;
+        PcTriggers triggers;
+        readonly Timer sensorTimer = new Timer();
+        int sensorBusy;                  // 1 while a round is being read: a round due meanwhile is skipped, not queued
+        bool stripWanted;
+        StatusStrip strip;
+        StatusPanel statusPanel;
+        class HeldReaction { public int? Number; public DateTime At; public bool Waited; }
+        readonly Dictionary<string, HeldReaction> held = new Dictionary<string, HeldReaction>();   // the latest firing of each trigger
+        DateTime lastReactionAt = DateTime.MinValue;
+        PlayContext lastContext;
 
         public App(Api api) { this.api = api; }
 
@@ -147,6 +171,7 @@ namespace MiniBot
             hotkey.Pressed += delegate { SetVisible(!Json.Bool(Json.Obj(st, "config"), "visible", true)); };
             BuildControl();
             BuildLive();
+            BuildMoves();
             WireEvents();
 
             poll.Interval = 400;
@@ -165,7 +190,12 @@ namespace MiniBot
 
         void WireEvents()
         {
-            bot.Clicked += TogglePanel;
+            bot.Clicked += delegate
+            {
+                // Away from home, a click only brings it back: nothing opens.
+                if (player.IsAway) { player.GoHomeNow(); TickMoves(true); return; }
+                TogglePanel();
+            };
             bot.Dragged += delegate (Point location)
             {
                 // Keep the bot where it can be seen and grabbed again.
@@ -173,6 +203,9 @@ namespace MiniBot
                 location = new Point(
                     Math.Max(work.Left, Math.Min(location.X, work.Right - bot.Width)),
                     Math.Max(work.Top, Math.Min(location.Y, work.Bottom - bot.Height)));
+                // Whatever played stops, and where it was dropped is home from now on.
+                player.GoHomeNow();
+                homeLocation = location;
                 bot.Location = location;
                 positionKey = "";
                 Try(delegate { st = api.Apply(Op("move", "x", location.X, "y", location.Y)); positionKey = PositionKey(); });
@@ -202,6 +235,8 @@ namespace MiniBot
             panel.OnboardingSkipped += delegate { FinishOnboarding(""); };
             panel.ChoiceMade += OnChoice;
             panel.InputEdited += delegate { closePanelAt = DateTime.MaxValue; };
+            // The menu key in the panel: the bot's menu, beside the bot's top-right.
+            panel.MenuKeyPressed += delegate { ShowMenu(new Point(bot.Right, bot.Top)); };
         }
 
         static Dictionary<string, object> Op(string op, params object[] pairs)
@@ -246,6 +281,12 @@ namespace MiniBot
                 if (++failures >= FailuresBeforeExit) Quit();
                 return;
             }
+            // The wardrobe (the built-in add-ons, clips and moves) once, after the first look at the state; again next time if it failed.
+            if (!Wardrobe.Loaded)
+            {
+                try { Wardrobe.Load(api.Get("/v1/wardrobe")); }
+                catch (ApiException) { }
+            }
             try { Apply(); } catch (Exception e) { Log(e.ToString()); }
         }
 
@@ -257,11 +298,17 @@ namespace MiniBot
             return profiles.FirstOrDefault(p => Json.Str(p, "id") == id) ?? profiles.FirstOrDefault() ?? new Dictionary<string, object>();
         }
 
-        static Look LookOf(Dictionary<string, object> profile)
+        Look LookOf(Dictionary<string, object> profile) { return LookOf(profile, st); }
+
+        /// <summary>
+        /// How a bot looks, from its profile. The bot in use (Clawd) also wears what the state's look says; the state
+        /// describes only that one, so another bot is drawn bare here.
+        /// </summary>
+        internal static Look LookOf(Dictionary<string, object> profile, Dictionary<string, object> state)
         {
             var a = Json.Obj(profile, "appearance");
             var n = Json.Obj(profile, "animation");
-            return new Look
+            var look = new Look
             {
                 Avatar = Json.Str(profile, "avatar", "clawd"),
                 Sprite = Sprite.From(profile),
@@ -273,6 +320,9 @@ namespace MiniBot
                 Speed = Json.Str(n, "speed", "normal"),
                 Reduced = Json.Bool(n, "reducedMotion")
             };
+            bool active = Json.Str(profile, "id") == Json.Str(Json.Obj(state, "config"), "activeProfileId");
+            if (look.Avatar == "clawd" && active) look.Worn = Wardrobe.Worn(Json.Obj(state, "look"));
+            return look;
         }
 
         /// <summary>The model and effort the session reported, for the line under the panel's header.</summary>
@@ -328,7 +378,19 @@ namespace MiniBot
             controlFrame = new ControlFrame();
             hands = new ComputerHands();
             hands.Mark = delegate (Point p) { ui.Post(delegate { controlFrame.Mark(p, false); }, null); };
-            hands.Pointed = delegate (Point p, string text, int seconds) { ui.Post(delegate { ShowPoint(p, text, seconds); }, null); };
+            hands.Pointed = delegate (Point p, string text, int seconds)
+            {
+                ui.Post(delegate
+                {
+                    // A move stops first, so the walk to the spot starts from home and comes back there.
+                    if (player != null)
+                    {
+                        player.GoHomeNow();
+                        if (!walked && walkStart == DateTime.MinValue && bot.Visible && !bot.IsDragging) bot.Location = homeLocation;
+                    }
+                    ShowPoint(p, text, seconds);
+                }, null);
+            };
             worker = new ControlWorker(api, hands);
             watch = new InputWatch();
             // Raised inside Windows' input hook, which must return at once: the request goes out afterwards.
@@ -347,6 +409,14 @@ namespace MiniBot
             if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock) isLocked = true;
             else if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) isLocked = false;
             UpdateWakePause();
+            // Welcome back: the unlock is a PC trigger like the others.
+            bool unlocked = e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock;
+            ui.Post(delegate
+            {
+                if (triggers == null) return;
+                triggers.Locked = isLocked;
+                if (unlocked) { triggers.Unlocked(); React(DateTime.UtcNow); }
+            }, null);
         }
 
         void TakeOver()
@@ -420,11 +490,12 @@ namespace MiniBot
             }
             else
             {
-                // The other questions for the person: Claude Code's permission asks, turning something on, adding a routine, a designed bot.
+                // The other questions for the person: Claude Code's permission asks, turning something on, adding a routine,
+                // a designed bot, a move or an add-on (each with the bot it is for).
                 var card = Json.Obj(st, "card");
                 string cid = Json.Str(card, "id");
-                var designed = Json.Obj(Json.Obj(card, "preview"), "profile");
-                if (cid.Length > 0 && designed.Count > 0) { previewFor = cid; ShowPreview(cid, designed); }
+                var shown = Json.Obj(card, "preview");
+                if (cid.Length > 0 && Json.Obj(shown, "profile").Count > 0 && ShowPreview(cid, shown)) previewFor = cid;
                 if (cid.Length > 0)
                 {
                     if (cardId != cid)
@@ -441,19 +512,69 @@ namespace MiniBot
             if (previewFor == null) HidePreview();
         }
 
-        /// <summary>The designed bot, as it would look and move, beside the question that asks whether to use it.</summary>
-        void ShowPreview(string id, Dictionary<string, object> profile)
+        /// <summary>
+        /// What was designed, beside the question that asks whether to use it: a bot as it would look and move, a move
+        /// playing on the small desktop, or the crab wearing an add-on. Only shows: the answer is given in the panel.
+        /// False when there is nothing that can be shown (then no preview is up).
+        /// </summary>
+        bool ShowPreview(string id, Dictionary<string, object> shown)
         {
-            if (preview == null || preview.IsDisposed) preview = new PreviewWindow();
+            if (preview == null || preview.IsDisposed)
+            {
+                preview = new PreviewWindow();
+                // A move's {n} shows the PC's real number for its trigger, or is left out.
+                preview.ReadingFor = ReadingFor;
+            }
             if (previewId != id)
             {
-                previewId = id;
+                var profile = Json.Obj(shown, "profile");
                 var a = Json.Obj(profile, "appearance");
-                preview.SetBot(LookOf(profile), Ui.PaletteFor(Json.Str(a, "theme", "dark"), Json.Str(a, "accent", "claude")), Json.Str(profile, "name", "Mini"));
+                var palette = Ui.PaletteFor(Json.Str(a, "theme", "dark"), Json.Str(a, "accent", "claude"));
+                var move = Json.Obj(shown, "move");
+                var addon = Json.Obj(shown, "addon");
+                if (move.Count > 0)
+                {
+                    var taught = MoveDef.From(move, false);
+                    if (taught == null) return false;
+                    preview.SetMove(Dressed(profile), taught, palette, taught.Name);
+                }
+                else if (addon.Count > 0)
+                {
+                    var made = Addon.From(addon);
+                    if (made == null) return false;
+                    preview.SetAddon(Dressed(profile), palette, made.Name);
+                }
+                else preview.SetBot(LookOf(profile), palette, Json.Str(profile, "name", "Mini"));
+                previewId = id;
             }
-            if (!bot.Visible) return;
+            if (!bot.Visible) return true;
             PlacePreview();
             if (!preview.Visible) preview.Show();
+            return true;
+        }
+
+        static readonly string[] SlotOrder = { "head", "eyes", "neck", "feet", "hand" };
+
+        /// <summary>
+        /// A bot's look with what its own profile says it wears (its own add-ons, or the built-in ones), for a preview: the
+        /// profile a move or an add-on comes with may not be the bot on the screen, and an add-on's is the bot wearing it.
+        /// </summary>
+        Look Dressed(Dictionary<string, object> profile)
+        {
+            var look = LookOf(profile);
+            if (look.Avatar != "clawd") return look;
+            var wearing = Json.Obj(profile, "wearing");
+            var own = Json.Arr(profile, "addons").OfType<Dictionary<string, object>>().Select(x => Addon.From(x)).Where(x => x != null).ToList();
+            var worn = new List<Addon>();
+            foreach (var slot in SlotOrder)
+            {
+                string id = Json.Str(wearing, slot);
+                if (id.Length == 0) continue;
+                var item = own.FirstOrDefault(x => x.Id == id && x.Slot == slot) ?? Wardrobe.Addons.FirstOrDefault(x => x.Id == id && x.Slot == slot);
+                if (item != null) worn.Add(item);
+            }
+            look.Worn = worn;
+            return look;
         }
 
         void PlacePreview()
@@ -605,6 +726,7 @@ namespace MiniBot
 
             ApplyBadge();
             ApplyPill();
+            ApplyStatus(cfg);
             tray.Text = Truncate("Claude Mini Bot - " + look.Name, 60);
 
             // Claude Code asked for a screenshot (/mini-bot screenshot).
@@ -642,6 +764,9 @@ namespace MiniBot
                 panel.StartOnboarding(look.Name);
                 ShowPanel();
             }
+
+            // A question, listening, control or an error that just started sends Mini home now, not on the next frame.
+            TickMoves(true);
         }
 
         void LoadCommands(int revision)
@@ -696,6 +821,8 @@ namespace MiniBot
             double t = clock.Elapsed.TotalSeconds;
             // A drag that has left (no word of it for a moment) closes the mouth again.
             if (bot.Meal != null && bot.Meal.Stage == Meal.Open && (DateTime.UtcNow - hoverAt).TotalMilliseconds > 450) bot.Meal = null;
+            TickMoves(false);
+            if (StatusPanelOpen && statusPanel.Visible) statusPanel.Wear(player.Reacting ? player.Pose : null);
             if (bot.Visible) bot.Redraw(t, false);
             if (panel.Visible && bot.Visible) panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
             if (preview != null && !preview.IsDisposed && preview.Visible) PlacePreview();
@@ -769,6 +896,46 @@ namespace MiniBot
             ClearAttachments();
             panel.SetInput("");
             Refresh();
+        }
+
+        // ---- teaching in words ----
+
+        /// <summary>
+        /// A request made in another window (Teach, Customize): its words alone, by the same route as a typed prompt
+        /// (POST /v1/prompts, refused the same way when no Claude session takes prompts). It carries none of the panel's
+        /// attachments and leaves them and the panel's unsent text as they are: those are for the prompt they were made for.
+        /// False (and the reason in localError) when it could not go.
+        /// </summary>
+        bool SendRequest(string text)
+        {
+            var body = new Dictionary<string, object> { { "text", text }, { "source", "text" } };
+            if (!Try(delegate { lastPromptId = Json.Str(api.Post("/v1/prompts", body), "id"); })) return false;
+            localError = null;
+            lastPrompt = text;
+            Refresh();
+            return true;
+        }
+
+        /// <summary>
+        /// A request for Claude from the Teach window or Customize, sent by the typed prompts' route (SendRequest). When it
+        /// cannot go (no Claude session takes prompts) nothing is sent, and the reason comes back to the window that asked.
+        /// The reply comes up in the panel, opened beside the bot without taking the front.
+        /// </summary>
+        void AskClaude(string text)
+        {
+            if (text == CustomizeWindow.AskForAddon) { OpenTeach(TeachKind.Addon); return; }
+            if (text == CustomizeWindow.AskForMove) { OpenTeach(TeachKind.Move); return; }
+            if (!SendRequest(text)) throw new InvalidOperationException(localError ?? "That did not go through.");
+            OpenPanelForTalk();
+        }
+
+        /// <summary>The Teach window, for a move or an add-on: one at a time, on the screen under the pointer.</summary>
+        void OpenTeach(TeachKind kind)
+        {
+            if (teach != null && !teach.IsDisposed) teach.Close();
+            teach = new TeachWindow(CurrentPalette(), kind, AskClaude);
+            teach.Show();
+            teach.Activate();
         }
 
         // ---- voice ----
@@ -917,7 +1084,7 @@ namespace MiniBot
             List<WindowArea> others;
             try
             {
-                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings });
+                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel });
                 others = ScreenGrab.Windows();
             }
             catch (Exception e)
@@ -1107,17 +1274,32 @@ namespace MiniBot
 
         // ---- settings, visibility, menus ----
 
-        void OpenSettings()
+        /// <summary>Customize, on its Bot tab.</summary>
+        void OpenSettings() { OpenCustomize("bot"); }
+
+        /// <summary>Customize on one of its tabs: "dress", "moves", "bot" or "panel".</summary>
+        void OpenCustomize(string tab)
         {
-            // Opened once the click that asked for it has finished, so the new window is not shown mid-click.
-            panel.BeginInvoke(new Action(ShowSettings));
+            // Opened once the click that asked for it has finished, so the new window is not shown mid-click. The panel
+            // has no window yet if it was never opened: then through the bot, or at once.
+            Control host = panel.IsHandleCreated ? (Control)panel : bot;
+            Action show = delegate { ShowSettings(tab); };
+            if (host.IsHandleCreated) host.BeginInvoke(show);
+            else show();
         }
 
-        void ShowSettings()
+        void ShowSettings(string tab)
         {
             bool isNew = settings == null || settings.IsDisposed;
-            if (isNew) settings = new SettingsWindow(api, delegate (Dictionary<string, object> s) { st = s; Apply(); });
+            // Asking Claude for a move, an add-on or a whole bot from the window: the Teach window, or a prompt sent as a typed one is.
+            if (isNew)
+            {
+                settings = new CustomizeWindow(api, delegate (Dictionary<string, object> s) { st = s; Apply(); }, AskClaude);
+                // A reaction played on the stage shows the PC's real number, or none.
+                settings.ReadingFor = ReadingFor;
+            }
             settings.LoadState(st, isNew);
+            settings.ShowTab(tab);
             settings.Show();
             if (!Native.IsWindowVisible(settings.Handle)) Native.ShowWindow(settings.Handle, 5);
             settings.Activate();
@@ -1129,74 +1311,180 @@ namespace MiniBot
             Apply();
         }
 
-        ContextMenuStrip currentMenu;
+        // ---- the menu: the bot's right-click, the menu key in the panel and the tray icon all open this one ----
 
-        void ShowMenu(Point at)
+        ThemedPopup menu;   // the one open now, if any: a second request closes the first
+
+        void ShowMenu(Point at) { OpenMenu(at, false); }
+
+        void OpenMenu(Point at, bool fromTray)
         {
-            // The previous menu is disposed here, never while it is closing.
-            if (currentMenu != null) currentMenu.Dispose();
-            var menu = new ContextMenuStrip();
-            menu.Renderer = new ThemedMenuRenderer(CurrentPalette());
-            currentMenu = menu;
-            menu.Items.Add(panel.Visible ? "Close prompt" : "Open prompt", null, delegate { TogglePanel(); });
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Summarize this page", null, delegate { bot.BeginInvoke(new Action(delegate { SummarizePage("text"); })); }) { ShortcutKeyDisplayString = KeyHint("summarize") });
-            menu.Items.Add("Take screenshot", null, delegate { bot.BeginInvoke(new Action(StartScreenshot)); });
-            menu.Items.Add(new ToolStripMenuItem(TerminalIsShown() ? "Hide Claude Code" : "Open Claude Code", null, delegate { bot.BeginInvoke(new Action(delegate { ToggleTerminal(false); })); }) { ShortcutKeyDisplayString = KeyHint("terminal") });
-            menu.Items.Add("Hide", null, delegate { SetVisible(false); });
-            menu.Items.Add("Customize...", null, delegate { OpenSettings(); });
+            if (menu != null && !menu.IsDisposed) menu.Close();
+            var opened = ThemedPopup.Open(at, MenuItems(fromTray), CurrentPalette(), look);
+            menu = opened;
+            opened.Closed += delegate { if (menu == opened) menu = null; };
+        }
 
-            var change = new ToolStripMenuItem("Change bot");
+        /// <summary>What the bot is doing, in the words of the menu's header.</summary>
+        string StateWord()
+        {
+            if (bot.Listening) return "listening";
+            switch (bot.Phase)
+            {
+                case "sending":
+                case "thinking": return "thinking";
+                case "working": return "working";
+                case "completed": return "done";
+                case "error": return "a problem";
+                default: return "resting";
+            }
+        }
+
+        static MenuSpec Row(string text, Action run) { return new MenuSpec { Kind = MenuKind.Action, Text = text, Run = run }; }
+
+        static MenuSpec Separator() { return new MenuSpec { Kind = MenuKind.Separator }; }
+
+        /// <summary>
+        /// The whole menu, read afresh each time it opens. From the tray the bot may be hidden: Prompt shows it first,
+        /// the footer offers Show, and Claude Code is opened (never put away), as the tray's own menu did.
+        /// </summary>
+        List<MenuSpec> MenuItems(bool fromTray)
+        {
             var cfg = Json.Obj(st, "config");
+            var profile = ActiveProfile();
+            bool visible = Json.Bool(cfg, "visible", true);
+            bool promptOpen = bot.Visible && panel.Visible;
+            bool terminalShown = !fromTray && TerminalIsShown();
+            var items = new List<MenuSpec>();
+            items.Add(new MenuSpec { Kind = MenuKind.Header, Text = look.Name, Hint = StateWord() });
+            if (controlStatus != "off")
+                items.Add(new MenuSpec { Kind = MenuKind.Action, Text = "Stop computer control", Danger = true, Run = delegate { Halt("the person stopped it"); } });
+
+            var prompt = Row(promptOpen ? "Close prompt" : "Prompt", delegate { if (!bot.Visible) SetVisible(true); TogglePanel(); });
+            prompt.AccessibleName = promptOpen ? "Close prompt" : "Open prompt";
+            var summarize = Row("Summarize", delegate { bot.BeginInvoke(new Action(delegate { SummarizePage("text"); })); });
+            summarize.Hint = KeyHint("summarize");
+            summarize.AccessibleName = fromTray ? "Summarize the page in front" : "Summarize this page";
+            var shot = Row("Shot", delegate { bot.BeginInvoke(new Action(StartScreenshot)); });
+            shot.AccessibleName = "Take screenshot";
+            MenuSpec terminal;
+            if (fromTray) terminal = Row("Claude Code", delegate { bot.BeginInvoke(new Action(delegate { ShowTerminal(true); })); });
+            else terminal = Row(terminalShown ? "Hide Claude Code" : "Claude Code", delegate { bot.BeginInvoke(new Action(delegate { ToggleTerminal(false); })); });
+            terminal.Hint = KeyHint("terminal");
+            terminal.AccessibleName = terminalShown ? "Hide Claude Code" : "Open Claude Code";
+            items.Add(new MenuSpec { Kind = MenuKind.QuickRow, Children = new List<MenuSpec> { prompt, summarize, shot, terminal } });
+
+            items.Add(Separator());
+            items.Add(Row("Dress up…", delegate { OpenCustomize("dress"); }));
+            // Opened once the menu's click has finished, as Customize is (and at once when neither window has a handle yet).
+            items.Add(Row("Teach a move…", delegate
+            {
+                Control host = panel.IsHandleCreated ? (Control)panel : bot;
+                Action show = delegate { OpenTeach(TeachKind.Move); };
+                if (host.IsHandleCreated) host.BeginInvoke(show);
+                else show();
+            }));
+            bool playOn = Json.Bool(Json.Obj(profile, "play"), "on", true);
+            items.Add(new MenuSpec
+            {
+                Kind = MenuKind.Toggle, Text = "Play around", On = playOn,
+                Run = delegate
+                {
+                    var play = new Dictionary<string, object> { { "on", !playOn } };
+                    Try(delegate { st = api.Apply(Op("update", "patch", new Dictionary<string, object> { { "play", play } })); });
+                    Apply();
+                }
+            });
+            bool strip = Json.Bool(Json.Obj(cfg, "status"), "strip", false);
+            items.Add(new MenuSpec
+            {
+                Kind = MenuKind.Toggle, Text = "Show PC status", On = strip,
+                Run = delegate
+                {
+                    var status = new Dictionary<string, object> { { "strip", !strip } };
+                    Try(delegate { st = api.Apply(Op("settings", "patch", new Dictionary<string, object> { { "status", status } })); });
+                    Apply();
+                }
+            });
+            // The panel by keyboard too (the strip never takes the focus), whether or not the strip shows.
+            var pcStatus = Row("PC status…", delegate { OpenStatusPanel(); });
+            pcStatus.AccessibleName = "Open the PC status panel";
+            items.Add(pcStatus);
+
+            items.Add(Separator());
+            var bots = new List<MenuSpec>();
             string active = Json.Str(cfg, "activeProfileId");
             foreach (var p in Json.Arr(cfg, "profiles").OfType<Dictionary<string, object>>())
             {
                 string id = Json.Str(p, "id");
-                var item = new ToolStripMenuItem(Json.Str(p, "name")) { Checked = id == active };
-                item.Click += delegate { Try(delegate { st = api.Apply(Op("select", "id", id)); }); Apply(); };
-                change.DropDownItems.Add(item);
+                var entry = Row(Json.Str(p, "name"), delegate { Try(delegate { st = api.Apply(Op("select", "id", id)); }); Apply(); });
+                entry.On = id == active;
+                bots.Add(entry);
             }
-            change.DropDownItems.Add(new ToolStripSeparator());
-            change.DropDownItems.Add("New bot...", null, delegate { NewBot(); });
-            menu.Items.Add(change);
-            menu.Items.Add(BuildAssistantMenu());
-            menu.Items.Add(BuildPermissionsMenu());
-            if (controlStatus != "off") menu.Items.Add("Stop computer control", null, delegate { Halt("the person stopped it"); });
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Turn " + look.Name + " off", null, delegate { ConfirmStop(); });
-            Native.SetForegroundWindow(bot.Handle);
-            menu.Show(at);
+            bots.Add(Separator());
+            bots.Add(Row("New bot…", delegate { NewBot(); }));
+            items.Add(new MenuSpec { Kind = MenuKind.Submenu, Text = "Change bot", Chip = look.Name, Children = bots });
+            items.Add(AssistantItems());
+            items.Add(PermissionItems());
+            items.Add(Row("Settings…", delegate { OpenSettings(); }));
+            // Practice only (MINI_BOT_PRACTICE=1): fires a PC trigger through the same checks as a real reading.
+            if (Practising)
+            {
+                var fire = new List<MenuSpec>();
+                foreach (var t in PcTriggers.All)
+                {
+                    string trigger = t;
+                    var row = Row(trigger, delegate { Practice(trigger); });
+                    if (triggers == null) { row.Enabled = false; row.Hint = "React to my PC is off, or nothing can play now."; }
+                    fire.Add(row);
+                }
+                items.Add(new MenuSpec { Kind = MenuKind.Submenu, Text = "Practice: fire a trigger", Children = fire });
+            }
+
+            items.Add(Separator());
+            var hide = Row(visible ? "Hide" : "Show", delegate { SetVisible(!Json.Bool(Json.Obj(st, "config"), "visible", true)); });
+            var off = Row("Turn " + look.Name + " off", delegate { ConfirmStop(); });
+            off.Danger = true;
+            items.Add(new MenuSpec { Kind = MenuKind.Footer, Children = new List<MenuSpec> { hide, off } });
+            return items;
         }
 
-        ToolStripMenuItem BuildPermissionsMenu()
+        MenuSpec PermissionItems()
         {
-            var menu = new ToolStripMenuItem("Permissions");
+            var list = new List<MenuSpec>();
             var perms = Json.Obj(st, "permissions");
+            bool anyInUse = false, anyAllowed = false;
             foreach (var kind in new[] { "microphone", "screen", "computer" })
             {
                 var a = Json.Obj(perms, kind);
                 string label = kind == "computer" ? "Computer control" : char.ToUpper(kind[0]) + kind.Substring(1);
                 string status = Json.Bool(a, "active") ? "in use" : Json.Bool(a, "granted") ? "allowed" : "off";
-                var item = new ToolStripMenuItem(label + ": " + status);
+                if (Json.Bool(a, "active")) anyInUse = true;
+                if (Json.Bool(a, "granted")) anyAllowed = true;
+                var item = Row(label + ": " + status, null);
                 string k = kind;
                 if (Json.Bool(a, "granted"))
                 {
                     item.Text = label + ": " + status + " - turn off";
-                    item.Click += delegate { Try(delegate { st = api.Post("/v1/permissions/" + k + "/revoke", null); }); Apply(); };
+                    item.Run = delegate { Try(delegate { st = api.Post("/v1/permissions/" + k + "/revoke", null); }); Apply(); };
                 }
                 else if (kind == "microphone")
                 {
                     item.Text = "Microphone: off - allow...";
-                    item.Click += delegate { AllowMicrophoneFromMenu(); };
+                    item.Run = delegate { AllowMicrophoneFromMenu(); };
                 }
                 else
                 {
                     item.Enabled = false;
-                    item.ToolTipText = "Grant this from Claude Code with /mini-bot permissions.";
+                    item.Hint = "Grant this from Claude Code with /mini-bot permissions.";
                 }
-                menu.DropDownItems.Add(item);
+                list.Add(item);
             }
-            return menu;
+            return new MenuSpec
+            {
+                Kind = MenuKind.Submenu, Text = "Permissions", Children = list,
+                Chip = anyInUse ? "in use" : anyAllowed ? "allowed" : "off", Danger = anyInUse, On = !anyInUse && anyAllowed
+            };
         }
 
         void AllowMicrophoneFromMenu()
@@ -1304,34 +1592,11 @@ namespace MiniBot
         {
             var icon = Painter.RenderIcon("clawd", "claude", 32);
             tray = new NotifyIcon { Icon = Icon.FromHandle(icon.GetHicon()), Visible = true, Text = "Claude Mini Bot" };
-            var menu = new ContextMenuStrip();
-            menu.Renderer = new ThemedMenuRenderer(CurrentPalette());
-            menu.Items.Add("Show or hide the bot", null, delegate { SetVisible(!Json.Bool(Json.Obj(st, "config"), "visible", true)); });
-            menu.Items.Add("Open prompt", null, delegate { if (!bot.Visible) SetVisible(true); ShowPanel(); });
-            menu.Items.Add("Summarize the page in front", null, delegate { bot.BeginInvoke(new Action(delegate { SummarizePage("text"); })); });
-            menu.Items.Add("Take screenshot", null, delegate { bot.BeginInvoke(new Action(StartScreenshot)); });
-            menu.Items.Add("Open Claude Code", null, delegate { bot.BeginInvoke(new Action(delegate { ShowTerminal(true); })); });
-            menu.Items.Add("Customize...", null, delegate { OpenSettings(); });
-            var stopControl = new ToolStripMenuItem("Stop computer control", null, delegate { Halt("the person stopped it"); });
-            menu.Items.Add(stopControl);
-            var assistant = BuildAssistantMenu();
-            menu.Items.Add(assistant);
-            menu.Opening += delegate
-            {
-                stopControl.Enabled = controlStatus != "off";
-                // Read afresh each time: what it shows changes.
-                int at = menu.Items.IndexOf(assistant);
-                menu.Items.Remove(assistant);
-                assistant.Dispose();
-                assistant = BuildAssistantMenu();
-                menu.Items.Insert(at, assistant);
-            };
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Turn Mini off", null, delegate { ConfirmStop(); });
-            tray.ContextMenuStrip = menu;
+            // Left-click hides or shows the bot; right-click opens the bot's own menu at the pointer.
             tray.MouseClick += delegate (object s, MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Left) SetVisible(!Json.Bool(Json.Obj(st, "config"), "visible", true));
+                else if (e.Button == MouseButtons.Right) OpenMenu(Cursor.Position, true);
             };
         }
 
@@ -1702,7 +1967,7 @@ namespace MiniBot
             string label = "";
             try
             {
-                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, pill, preview }))
+                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel }))
                 {
                     Native.RECT r;
                     Rectangle area = ScreenGrab.Desktop;
@@ -1863,8 +2128,8 @@ namespace MiniBot
         {
             var a = Json.Obj(st, "assistant");
             int pid = Json.Int(a, "pid");
-            var work = Screen.FromRectangle(bot.Bounds).WorkingArea;
-            if (pid > 0 && SessionWindow.Dock(pid, bot.Bounds, work)) { terminalWanted = false; return; }
+            var work = Screen.FromRectangle(HomeBounds()).WorkingArea;
+            if (pid > 0 && SessionWindow.Dock(pid, HomeBounds(), work)) { terminalWanted = false; return; }
             if (!Json.Bool(a, "wanted"))
             {
                 if (!mayStart) return;
@@ -1890,13 +2155,13 @@ namespace MiniBot
             int pid = Json.Int(a, "pid");
             panel.SetTerminalShown(pid > 0 && SessionWindow.IsShown(pid));
             if (terminalWanted && DateTime.UtcNow > terminalWantedUntil) terminalWanted = false;
-            if (terminalWanted && pid > 0 && (status == "running" || status == "needs-you") && SessionWindow.Dock(pid, bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea))
+            if (terminalWanted && pid > 0 && (status == "running" || status == "needs-you") && SessionWindow.Dock(pid, HomeBounds(), Screen.FromRectangle(HomeBounds()).WorkingArea))
             {
                 terminalWanted = false;
                 sessionShownForYou = false;   // the person asked for it: it stays until they put it away
                 return;
             }
-            if (status == "needs-you" && !sessionShownForYou && pid > 0 && SessionWindow.Dock(pid, bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea))
+            if (status == "needs-you" && !sessionShownForYou && pid > 0 && SessionWindow.Dock(pid, HomeBounds(), Screen.FromRectangle(HomeBounds()).WorkingArea))
             {
                 sessionShownForYou = true;
                 tray.ShowBalloonTip(10000, "Claude Mini Bot", "Claude Code needs you in the window that just opened. The first time, that is saying yes to the folder it runs in. It hides again once it has started.", ToolTipIcon.Info);
@@ -1921,77 +2186,85 @@ namespace MiniBot
             if (!Json.Bool(said, "quiet") && Json.Str(Json.Obj(cfg, "live"), "speak", "spoken") != "off") SayIt(text);
         }
 
-        ToolStripMenuItem BuildAssistantMenu()
+        MenuSpec AssistantItems()
         {
-            var menu = new ToolStripMenuItem("Assistant");
+            var list = new List<MenuSpec>();
             var a = Json.Obj(st, "assistant");
             var trust = Json.Obj(st, "trust");
             int pid = Json.Int(a, "pid");
             bool wanted = Json.Bool(a, "wanted");
 
-            var pcStart = new ToolStripMenuItem("Start with my PC") { Checked = Json.Bool(a, "startsWithPc") };
-            pcStart.Click += delegate { bool on = !pcStart.Checked; Try(delegate { api.Post("/v1/autostart", new Dictionary<string, object> { { "on", on } }); }); Refresh(); };
-            menu.DropDownItems.Add(pcStart);
+            bool startsWithPc = Json.Bool(a, "startsWithPc");
+            list.Add(new MenuSpec
+            {
+                Kind = MenuKind.Toggle, Text = "Start with my PC", On = startsWithPc,
+                Run = delegate { bool on = !startsWithPc; Try(delegate { api.Post("/v1/autostart", new Dictionary<string, object> { { "on", on } }); }); Refresh(); }
+            });
+            list.Add(new MenuSpec
+            {
+                Kind = MenuKind.Toggle, Text = "Keep a Claude session running", On = wanted,
+                Run = delegate { bool on = !wanted; Try(delegate { st = api.Post("/v1/assistant", new Dictionary<string, object> { { "on", on } }); }); Apply(); }
+            });
+            bool listen = Json.Bool(trust, "listen");
+            list.Add(new MenuSpec
+            {
+                Kind = MenuKind.Toggle, Text = "Listen for \u201CHey " + look.Name + "\u201D", On = listen,
+                Run = delegate { AskOrDrop("listen", !listen); }
+            });
+            bool full = Json.Bool(trust, "full");
+            list.Add(new MenuSpec
+            {
+                Kind = MenuKind.Toggle, Text = "Full access to mouse and keyboard", On = full,
+                Run = delegate { AskOrDrop("full", !full); }
+            });
 
-            var session = new ToolStripMenuItem("Keep a Claude session running") { Checked = wanted };
-            session.Click += delegate { bool on = !session.Checked; Try(delegate { st = api.Post("/v1/assistant", new Dictionary<string, object> { { "on", on } }); }); Apply(); };
-            menu.DropDownItems.Add(session);
-
-            var listen = new ToolStripMenuItem("Listen for \u201CHey " + look.Name + "\u201D") { Checked = Json.Bool(trust, "listen") };
-            listen.Click += delegate { AskOrDrop("listen", !listen.Checked); };
-            menu.DropDownItems.Add(listen);
-
-            var full = new ToolStripMenuItem("Full access to mouse and keyboard") { Checked = Json.Bool(trust, "full") };
-            full.Click += delegate { AskOrDrop("full", !full.Checked); };
-            menu.DropDownItems.Add(full);
-
-            var speak = new ToolStripMenuItem("Say replies aloud");
+            var speak = new List<MenuSpec>();
             string mode = Json.Str(Json.Obj(Json.Obj(st, "config"), "live"), "speak", "spoken");
             foreach (var pair in new[] { new[] { "spoken", "When I talk to it" }, new[] { "always", "Always" }, new[] { "off", "Never" } })
             {
                 string value = pair[0];
-                var item = new ToolStripMenuItem(pair[1]) { Checked = mode == value };
-                item.Click += delegate
+                var item = Row(pair[1], delegate
                 {
                     var live = new Dictionary<string, object> { { "speak", value } };
                     Try(delegate { st = api.Apply(Op("settings", "patch", new Dictionary<string, object> { { "live", live } })); });
                     if (value == "off") speaker.Stop();
                     Apply();
-                };
-                speak.DropDownItems.Add(item);
+                });
+                item.On = mode == value;
+                speak.Add(item);
             }
-            menu.DropDownItems.Add(speak);
+            list.Add(new MenuSpec { Kind = MenuKind.Submenu, Text = "Say replies aloud", Children = speak });
 
             if (pid > 0)
             {
                 bool shown = SessionWindow.IsShown(pid);
-                menu.DropDownItems.Add(shown ? "Hide Claude Code's window" : "Open Claude Code's window", null, delegate
+                list.Add(Row(shown ? "Hide Claude Code's window" : "Open Claude Code's window", delegate
                 {
                     if (shown) { terminalWanted = false; SessionWindow.Hide(pid); } else ShowTerminal(true);
-                });
+                }));
             }
 
             var sessions = Json.Arr(st, "sessions").OfType<Dictionary<string, object>>().ToList();
             if (sessions.Count > 1)
             {
-                var talkTo = new ToolStripMenuItem("Talk to");
+                var talkTo = new List<MenuSpec>();
                 foreach (var s in sessions)
                 {
                     string id = Json.Str(s, "id");
                     bool pinned = Json.Bool(s, "pinned");
-                    var item = new ToolStripMenuItem(Json.Str(s, "role") == "main" ? "Mini's own session" : "Session in " + Json.Str(s, "name")) { Checked = Json.Bool(s, "target") };
-                    item.Click += delegate
+                    var item = Row(Json.Str(s, "role") == "main" ? "Mini's own session" : "Session in " + Json.Str(s, "name"), delegate
                     {
                         // Choosing the one already chosen goes back to the usual choice.
                         var body = new Dictionary<string, object> { { "id", pinned ? null : id } };
                         Try(delegate { st = api.Post("/v1/prompts/target", body); });
                         Apply();
-                    };
-                    talkTo.DropDownItems.Add(item);
+                    });
+                    item.On = Json.Bool(s, "target");
+                    talkTo.Add(item);
                 }
-                menu.DropDownItems.Add(talkTo);
+                list.Add(new MenuSpec { Kind = MenuKind.Submenu, Text = "Talk to", Children = talkTo });
             }
-            return menu;
+            return new MenuSpec { Kind = MenuKind.Submenu, Text = "Assistant", Chip = wanted ? "session on" : "session off", On = wanted, Children = list };
         }
 
         void AskOrDrop(string what, bool on)
@@ -2067,8 +2340,361 @@ namespace MiniBot
             x = Math.Max(work.Left, Math.Min(x, work.Right - size.Width));
             y = Math.Max(work.Top, Math.Min(y, work.Bottom - size.Height));
             bot.Size = size;
-            bot.Location = new Point(x, y);
+            // This is home: a move leaves from here and comes back here.
+            homeLocation = new Point(x, y);
+            if (player != null) player.GoHomeNow();
+            bot.Location = homeLocation;
             bot.Redraw(clock.Elapsed.TotalSeconds, true);
+        }
+
+        // ---- moves: what Mini does when nothing is happening ----
+
+        void BuildMoves()
+        {
+            player = new MovePlayer(new RealStage(delegate { return homeLocation; }, KeepClear, delegate { return bot.Location; }));
+            bubble = new Bubble();
+            // Raised as Mini lands on the taskbar: the reaction, handed in now, starts from where it landed.
+            player.WindowGone += delegate
+            {
+                if (triggers == null) return;
+                triggers.WindowGone();
+                var now = DateTime.UtcNow;
+                React(now);
+                // Inside the player's tick, with this frame's context: the reaction starts where Mini landed.
+                OfferHeld(now, lastContext);
+            };
+            sensorTimer.Tick += delegate { ReadSoon(); };
+        }
+
+        /// <summary>What Mini must keep clear of when it leaves home: where it could be in the way, or hide what matters.</summary>
+        Rectangle[] KeepClear()
+        {
+            var list = new List<Rectangle>();
+            if (panel.Visible) list.Add(panel.Bounds);
+            if (preview != null && !preview.IsDisposed && preview.Visible) list.Add(preview.Bounds);
+            if (settings != null && !settings.IsDisposed && settings.Visible) list.Add(settings.Bounds);
+            if (teach != null && !teach.IsDisposed && teach.Visible) list.Add(teach.Bounds);
+            if (menu != null && !menu.IsDisposed && menu.Visible) list.Add(menu.Bounds);
+            if (strip != null && !strip.IsDisposed && strip.Visible) list.Add(strip.Bounds);
+            if (StatusPanelOpen && statusPanel.Visible) list.Add(statusPanel.Bounds);
+            // Where the person is typing. (The pointer, grown by Ui.Px(80), is added by the stage for a new spot.)
+            var caret = Places.Caret();
+            if (!caret.IsEmpty) list.Add(Rectangle.Inflate(caret, Ui.Px(120), Ui.Px(120)));
+            // The strip at the top of the main screen where the access badge and the listening mark show.
+            var work = Screen.PrimaryScreen.WorkingArea;
+            list.Add(new Rectangle(work.Left, work.Top, work.Width, Ui.Px(32)));
+            return list.ToArray();
+        }
+
+        /// <summary>Who wins now: what Claude and the person are doing, before anything Mini does by itself.</summary>
+        Tier MovesWanted(out string trigger)
+        {
+            trigger = null;
+            if (!bot.Visible) return Tier.None;
+            bool question = Json.Str(Json.Obj(Json.Obj(st, "computer"), "question"), "id").Length > 0 || Json.Str(Json.Obj(st, "card"), "id").Length > 0;
+            bool pointed = pointUntil > DateTime.UtcNow || walked || walkStart != DateTime.MinValue;
+            if (bot.Listening || cardId != null || question || controlStatus != "off" || bot.Phase == "error" || pointed) return Tier.Blocked;
+            switch (bot.Phase)
+            {
+                case "sending":
+                case "thinking": trigger = "thinking"; return Tier.Claude;
+                case "working": trigger = "working"; return Tier.Claude;
+                case "completed": trigger = "done"; return Tier.Claude;
+            }
+            return Tier.Idle;
+        }
+
+        /// <summary>The built-in moves not switched off, then the bot's own, read again when the settings change.</summary>
+        List<MoveDef> MoveList(Dictionary<string, object> profile)
+        {
+            string key = Json.Int(Json.Obj(st, "config"), "revision") + "|" + Json.Str(profile, "id") + "|" + Wardrobe.Habits.Count;
+            if (moveList != null && key == moveKey) return moveList;
+            var off = Json.Arr(Json.Obj(profile, "play"), "off").OfType<string>().ToList();
+            var list = Wardrobe.Habits.Where(h => !off.Contains(h.Id)).ToList();
+            foreach (var raw in Json.Arr(profile, "moves").OfType<Dictionary<string, object>>())
+            {
+                var m = MoveDef.From(raw, false);
+                if (m != null) list.Add(m);
+            }
+            moveList = list;
+            moveKey = key;
+            return list;
+        }
+
+        static bool BatteryLow()
+        {
+            var power = SystemInformation.PowerStatus;
+            var status = power.BatteryChargeStatus;
+            if ((status & (BatteryChargeStatus.NoSystemBattery | BatteryChargeStatus.Unknown)) != 0) return false;
+            return power.PowerLineStatus != PowerLineStatus.Online && power.BatteryLifePercent < 0.2f;
+        }
+
+        /// <summary>The bot's window at home, wherever a move has taken it: Claude Code's window docks beside this.</summary>
+        Rectangle HomeBounds() { return new Rectangle(homeLocation, bot.Size); }
+
+        /// <summary>Where the character's art is on the screen, for the bubble beside it.</summary>
+        Rectangle ArtBounds()
+        {
+            int s = Painter.BodyPx(look.Size);
+            return new Rectangle(bot.Left + Painter.PadX(s), bot.Top + Painter.PadTop(s), s, Painter.ArtHeight(look, s));
+        }
+
+        /// <summary>Lets the player decide, then puts the bot where it says, in the pose it says, with its bubble; `draw` redraws it at once (outside the frame tick).</summary>
+        void TickMoves(bool draw)
+        {
+            if (player == null || bot == null || bot.IsDisposed || panel == null || panel.IsDisposed) return;
+            var now = DateTime.UtcNow;
+            var profile = ActiveProfile();
+            var play = Json.Obj(profile, "play");
+            bool playOn = Json.Bool(play, "on", true);
+            string trigger;
+            var c = new PlayContext { Wanted = MovesWanted(out trigger), ClaudeTrigger = trigger };
+            c.PlayOn = playOn;
+            c.Often = Json.Str(play, "often", "sometimes");
+            c.PanelOpen = panel.Visible || bot.Meal != null;
+            c.Dragging = bot.IsDragging;
+            c.Locked = isLocked;
+            c.IsClawd = !look.IsCustom && (look.Avatar == "clawd" || look.Avatar == "custom");
+            // The screen and the battery are looked at only while a move could run at all.
+            if (playOn && !look.Reduced && bot.Visible)
+            {
+                bool wasOff = animationsOff;
+                if (now >= checkPowerAt) { checkPowerAt = now.AddSeconds(15); animationsOff = !Places.AnimationsOn(); lowBattery = BatteryLow(); }
+                if (now >= checkScreenAt) { checkScreenAt = now.AddSeconds(1); fullScreen = Places.FullScreenInFront(); }
+                // Reactions can show again, or no longer can: the readings for them follow.
+                if (animationsOff != wasOff) ApplyStatus(Json.Obj(st, "config"));
+            }
+            c.Reduced = look.Reduced || animationsOff;
+            c.FullScreen = fullScreen;
+            c.LowBattery = lowBattery;
+            player.Bot = new Size(bot.Width, Painter.FeetY(look));
+            player.Cell = Math.Max(1, Painter.BodyPx(look.Size) / 24);
+            lastContext = c;
+            OfferHeld(now, c);
+            player.Tick(now, c, MoveList(profile));
+
+            look.Override = player.Pose;
+            bot.Look.Override = player.Pose;
+            bot.ShowName = !player.IsAway;
+            // The walk beside a pointed spot moves the bot itself, as it always has; so does a hand dragging it.
+            bool pointing = pointUntil != DateTime.MinValue || walked || walkStart != DateTime.MinValue;
+            if (bot.Visible && !bot.IsDragging && !bot.IsPressed && !pointing)
+            {
+                var want = player.Location ?? homeLocation;
+                if (bot.Location != want) bot.Location = want;
+            }
+            if (draw && bot.Visible) bot.Redraw(clock.Elapsed.TotalSeconds, false);
+            if (player.Saying != null && bot.Visible) bubble.Say(player.Saying, ArtBounds(), CurrentPalette());
+            else bubble.Clear();
+        }
+
+        // ---- the PC's status: readings, reactions, the strip and the panel ----
+
+        bool StatusPanelOpen { get { return statusPanel != null && !statusPanel.IsDisposed; } }
+
+        /// <summary>
+        /// Reads every 2 s while the strip or the panel shows, every 15 s while React to my PC is on, and not at all
+        /// otherwise: then the timer stops and the counters are freed. The strip shows or goes as the settings say.
+        /// React to my PC counts as off while no reaction can show (the bot hidden, Play around off, motion reduced);
+        /// when that ends it starts again as when it is switched on, with its first 60 s quiet. Apply runs this after
+        /// each change of the settings, and TickMoves when Windows' own animations are turned on or off.
+        /// </summary>
+        void ApplyStatus(Dictionary<string, object> cfg)
+        {
+            var status = Json.Obj(cfg, "status");
+            stripWanted = Json.Bool(status, "strip", false) && bot.Visible;
+            bool canShow = bot.Visible && Json.Bool(Json.Obj(ActiveProfile(), "play"), "on", true) && !look.Reduced && !animationsOff;
+            bool react = Json.Bool(status, "react", true) && canShow;
+            if (react && triggers == null) triggers = new PcTriggers { Locked = isLocked };
+            else if (!react && triggers != null)
+            {
+                triggers = null;
+                held.Clear();
+                // A reaction playing now stops with the switch.
+                if (player != null && player.Reacting) player.GoHomeNow();
+            }
+
+            int every = stripWanted || StatusPanelOpen ? 2000 : react ? 15000 : 0;
+            if (every == 0)
+            {
+                if (sensorTimer.Enabled) sensorTimer.Stop();
+                if (sensors != null) { sensors.Dispose(); sensors = null; }
+            }
+            else
+            {
+                if (sensors == null) sensors = new Sensors();
+                if (!sensorTimer.Enabled || sensorTimer.Interval != every)
+                {
+                    bool sooner = !sensorTimer.Enabled || every < sensorTimer.Interval;
+                    sensorTimer.Interval = every;
+                    sensorTimer.Start();
+                    if (sooner) ReadSoon();
+                }
+            }
+            if (stripWanted) ShowStrip();
+            else if (strip != null && !strip.IsDisposed && strip.Visible) strip.Hide();
+        }
+
+        /// <summary>
+        /// One round of readings on a pool thread (the first can take a second or more; nvidia-smi about one), the result
+        /// handed back to the window thread. A round still running when the next is due means that one is skipped.
+        /// </summary>
+        void ReadSoon()
+        {
+            var s = sensors;
+            if (s == null) return;
+            if (System.Threading.Interlocked.CompareExchange(ref sensorBusy, 1, 0) != 0) return;
+            bool full = stripWanted || StatusPanelOpen;
+            // nvidia-smi: every 5 s at most while the panel is open; for the `hot` reaction once a minute at most, and
+            // never on battery (a graphics card asked every minute may be kept awake).
+            // The power line now, not the last round's: never one run on battery after the charger is pulled.
+            bool onBattery = false;
+            try { onBattery = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline; }
+            catch (Exception) { }
+            int helperEvery = StatusPanelOpen ? 5000 : triggers != null && !onBattery && HotReactionOn() ? 60000 : 0;
+            var post = ui;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { s.Read(full, helperEvery); }
+                catch (Exception) { }
+                finally { System.Threading.Interlocked.Exchange(ref sensorBusy, 0); }
+                // The window loop may have ended meanwhile: then nothing is handed back.
+                try { post.Post(delegate { OnReadings(s); }, null); }
+                catch (Exception) { }
+            });
+        }
+
+        void OnReadings(Sensors s)
+        {
+            if (s != sensors || bot == null || bot.IsDisposed) return;
+            var r = s.Last;
+            if (r == null) return;
+            if (stripWanted) ShowStrip();
+            if (StatusPanelOpen) statusPanel.Push(r, look);
+            if (triggers != null) React(DateTime.UtcNow);
+        }
+
+        /// <summary>The latest round if it is no older than `seconds`, else null.</summary>
+        Readings Fresh(double seconds)
+        {
+            var r = sensors != null ? sensors.Last : null;
+            return r != null && (DateTime.UtcNow - r.At).TotalSeconds <= seconds ? r : null;
+        }
+
+        /// <summary>
+        /// The strip beside home, level with the character, with the latest round (it shows with the first). A round
+        /// older than about three of its rounds is not shown as now: the strip then says only "PC status".
+        /// </summary>
+        void ShowStrip()
+        {
+            if (sensors == null || sensors.Last == null || !bot.Visible) return;
+            var r = Fresh(3 * sensorTimer.Interval / 1000.0 + 1);
+            if (strip == null || strip.IsDisposed)
+            {
+                strip = new StatusStrip();
+                strip.Clicked += OpenStatusPanel;
+            }
+            var home = HomeBounds();
+            int s = Painter.BodyPx(look.Size);
+            var body = new Rectangle(home.X, home.Y + Painter.PadTop(s), home.Width, Painter.ArtHeight(look, s));
+            strip.Show(r, body, Screen.FromRectangle(home).WorkingArea, CurrentPalette());
+        }
+
+        void OpenStatusPanel()
+        {
+            if (StatusPanelOpen) { statusPanel.Activate(); return; }
+            var opened = new StatusPanel(CurrentPalette());
+            statusPanel = opened;
+            // Closed (Esc, its button): the history goes with it, and reading slows down or stops.
+            opened.FormClosed += delegate
+            {
+                if (statusPanel == opened) statusPanel = null;
+                ApplyStatus(Json.Obj(st, "config"));
+            };
+            // Beside home and the strip, covering neither.
+            var home = HomeBounds();
+            var beside = strip != null && !strip.IsDisposed && strip.Visible ? Rectangle.Union(home, strip.Bounds) : home;
+            opened.PlaceBeside(beside, Screen.FromRectangle(home).WorkingArea);
+            opened.Push(Fresh(5), look);
+            // A hung nvidia-smi is tried again when the panel is opened.
+            Sensors.HelperBackOffEnds();
+            opened.Show();
+            opened.Activate();
+            ApplyStatus(Json.Obj(st, "config"));
+            // The graphics card's temperature and memory come only while the panel is open: read now, not on the next tick.
+            ReadSoon();
+        }
+
+        /// <summary>A PC trigger's reaction: the bot's own move for it that is on, else the built-in one unless it is switched off.</summary>
+        MoveDef ReactionFor(string trigger)
+        {
+            var list = MoveList(ActiveProfile());
+            return list.FirstOrDefault(m => !m.BuiltIn && m.On && m.Trigger == trigger)
+                ?? list.FirstOrDefault(m => m.BuiltIn && m.On && m.Id == "react-" + trigger);
+        }
+
+        bool HotReactionOn() { return MoveList(ActiveProfile()).Any(m => m.On && m.Trigger == "hot"); }
+
+        /// <summary>The PC's real number for a trigger now (the latest round, or a quick look at the battery, memory or drive), or null.</summary>
+        int? ReadingFor(string trigger)
+        {
+            var n = PcTriggers.NumberFor(trigger, Fresh(30));
+            if (n.HasValue) return n;
+            if (trigger == "battery-low" || trigger == "memory-high" || trigger == "disk-low") return PcTriggers.NumberFor(trigger, Sensors.Quick());
+            return null;
+        }
+
+        /// <summary>Practice: a trigger fired by hand goes through the same checks, the same minute and the same holding.</summary>
+        void Practice(string trigger)
+        {
+            if (triggers == null) return;
+            triggers.Practice(trigger, ReadingFor(trigger));
+            React(DateTime.UtcNow);
+        }
+
+        /// <summary>
+        /// What fires now is kept, the latest of each trigger with its time and number. It is offered to Mini only with
+        /// a frame's own context: in TickMoves, or as Mini lands after a window went (inside the player's tick).
+        /// </summary>
+        void React(DateTime now)
+        {
+            if (triggers == null) return;
+            var r = sensors != null ? sensors.Last : null;
+            foreach (var f in triggers.Check(r, now))
+                held[f.Key] = new HeldReaction { Number = f.Value, At = now };
+        }
+
+        /// <summary>
+        /// Hands one kept reaction to Mini when it can take one now and the minute since the last is up: the newest
+        /// first. One that had to wait plays only if it is still true; older than 10 minutes, it is dropped.
+        /// </summary>
+        void OfferHeld(DateTime now, PlayContext c)
+        {
+            if (held.Count == 0) return;
+            if (triggers == null) { held.Clear(); return; }
+            foreach (var key in held.Keys.ToList())
+                if ((now - held[key].At).TotalMinutes > 10) held.Remove(key);
+            bool minuteUp = lastReactionAt == DateTime.MinValue || (now - lastReactionAt).TotalSeconds >= 60;
+            if (held.Count == 0) return;
+            if (!minuteUp || !player.CanTakeReaction(c, now))
+            {
+                foreach (var h in held.Values) h.Waited = true;
+                return;
+            }
+            // A round older than 30 s is no reading at all for these checks.
+            var r = Fresh(30);
+            foreach (var entry in held.OrderByDescending(e => e.Value.At).ToList())
+            {
+                held.Remove(entry.Key);
+                var move = ReactionFor(entry.Key);
+                if (move == null) continue;
+                if (entry.Value.Waited && !triggers.IsTrue(entry.Key, r, now)) continue;
+                // It says the number of now when a fresh one is at hand; the one it fired with only when none is.
+                var number = triggers.NumberNow(entry.Key, r) ?? entry.Value.Number;
+                player.PlayReaction(move, number);
+                lastReactionAt = now;
+                return;
+            }
         }
 
         // ---- shutting down ----
@@ -2077,6 +2703,7 @@ namespace MiniBot
         {
             poll.Stop();
             frame.Stop();
+            sensorTimer.Stop();
             Application.ExitThread();
         }
 
@@ -2090,6 +2717,13 @@ namespace MiniBot
             if (summarizeKey != null) summarizeKey.Dispose();
             if (terminalKey != null) terminalKey.Dispose();
             if (preview != null && !preview.IsDisposed) preview.Dispose();
+            if (teach != null && !teach.IsDisposed) teach.Dispose();
+            if (bubble != null && !bubble.IsDisposed) bubble.Dispose();
+            sensorTimer.Stop();
+            sensorTimer.Dispose();
+            if (sensors != null) sensors.Dispose();
+            if (strip != null && !strip.IsDisposed) strip.Dispose();
+            if (StatusPanelOpen) statusPanel.Dispose();
             if (wake != null) wake.Dispose();
             if (speaker != null) speaker.Dispose();
             Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch;

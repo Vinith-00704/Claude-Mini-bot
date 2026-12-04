@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import type { Config } from '../../shared/config.mjs'
+import type { Config, Look } from '../../shared/config.mjs'
 
 export type Engine = EngineInterface
 
@@ -42,12 +42,53 @@ export {
   STARTUP_MODES,
   THEMES,
   TONES,
+  ADDON_SLOTS,
+  BUILTIN_ADDON_IDS,
+  BUILTIN_CLIP_IDS,
+  IDLE_HABIT_IDS,
+  PC_TRIGGERS,
+  CLAUDE_TRIGGERS,
+  TRIGGERS,
+  REACTION_IDS,
+  STEPS,
+  PLACES,
+  OFTEN,
+  SKIN_HEX,
+  MAX_ADDON_COLORS,
+  ADDON_MAX_WIDTH,
+  ADDON_MAX_HEIGHT,
+  MAX_CUSTOM_ADDONS,
+  MAX_MOVES,
+  MAX_CLIP_STEPS,
+  MAX_CLIP_PICTURES,
+  MAX_HABIT_STEPS,
+  MAX_SAY,
+  checkAddon,
+  checkClip,
+  checkHabit,
+  checkMove,
+  designMove,
+  adoptMove,
+  designAddon,
+  adoptAddon,
+  lookFor,
 } from '../../shared/config.mjs'
 export type {
   Accent,
+  Addon,
+  AddonSlot,
   Anchor,
   Avatar,
+  BuiltinMove,
+  Clip,
+  ClipStep,
   Config,
+  Habit,
+  Look,
+  Move,
+  Play,
+  Status,
+  Step,
   ControlLevel,
   IdleStyle,
   ModelLabel,
@@ -115,6 +156,8 @@ export type RuntimeState = {
   hotkey?: { combo: string; ok: boolean } | null
   /** The same for the other shortcuts, by name (talk, look, summarize, terminal), once the overlay has said. */
   keys?: Record<string, { combo: string; ok: boolean }>
+  /** The bot's look, ready to draw, with the art of what it wears (absent from a companion that predates it). */
+  look?: Look
   bridge: { connected: boolean; queued: number }
 }
 

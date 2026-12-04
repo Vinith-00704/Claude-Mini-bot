@@ -8,7 +8,8 @@ import { createServer } from 'node:http'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve, sep } from 'node:path'
-import { activeProfile, adoptBot, applyOp, configKey, designBot, keepWhatACopyCannotHold, normalizeConfig, sameChoices } from '../../shared/config.mjs'
+import { activeProfile, adoptAddon, adoptBot, adoptMove, applyOp, configKey, designAddon, designBot, designMove, keepWhatACopyCannotHold, lookFor, normalizeConfig, plainText, sameChoices } from '../../shared/config.mjs'
+import { ADDONS, CLIPS, HABITS } from '../../shared/wardrobe.mjs'
 import { Activity, Voice } from './activity.mjs'
 import { check, newToken, sameToken } from './auth.mjs'
 import { createAutostart } from './autostart.mjs'
@@ -31,23 +32,53 @@ import { indicatorFor, isVisible } from './visibility.mjs'
 // 6: reading the page in front, bots designed from a description, Claude Code's own window, replies shown as they are written.
 // 7: running on an Android phone, with the Mini app as the overlay.
 // 8: the notice that Mini Hub is waiting for the owner's answer.
-export const VERSION = 8
+// 9: add-ons, moves, the look in the state, the wardrobe.
+export const VERSION = 9
 const MAX_BODY = 64 * 1024
 // The list of slash commands is a long request: a session with many skills makes it so.
 // So is the overlay's report of a look or a step, which carries a picture of the screen, and
-// anything that carries a bot's pixel art (the configuration, one change to it, a design).
+// anything that carries a bot's pixel art (the configuration, one change to it, a design). The configuration's
+// 8 MiB holds everything the checkers allow: 12 bots, each with its own art, 24 add-ons and 32 moves with picture clips,
+// every `say` at its longest, measured at 3,969,526 bytes in plain ASCII; the limit counts bytes, so the same settings
+// with words in other scripts are larger, and 8 MiB leaves room for that too.
+// (Past the limit, the Claude Code side would keep re-sending its copy.)
 const MAX_BODY_BY_ROUTE = {
   'POST /v1/commands': 256 * 1024,
   'POST /v1/computer/result': 12 * 1024 * 1024,
-  'PUT /v1/config': 1024 * 1024,
+  'PUT /v1/config': 8 * 1024 * 1024,
   'POST /v1/config/apply': 256 * 1024,
   'POST /v1/bots/design': 256 * 1024,
+  'POST /v1/moves/design': 256 * 1024,
+  'POST /v1/addons/design': 256 * 1024,
 }
 // Screenshots and the computer-control log are kept a week, then removed when the runtime next starts.
 const SCREENSHOT_DAYS = 7
 // A page with fewer words than this was not really read (a window that keeps its words to itself).
 const MIN_PAGE_CHARS = 80
 const PREVIEW_WAIT_MS = 5 * 60 * 1000
+// The answers to a preview, in the bot's panel: only Use it changes anything.
+const PREVIEW_OPTIONS = [{ id: 'use', label: 'Use it', primary: true }, { id: 'again', label: 'Try again' }, { id: 'no', label: 'Cancel' }]
+// The line Claude writes to go with a preview: one line, as long as design_bot's.
+const MAX_ABOUT = 160
+// When a move plays, in the words of the card that shows it.
+const WHEN_WORDS = {
+  idle: "it's resting",
+  thinking: 'Claude is thinking',
+  working: 'Claude is working',
+  done: 'Claude is done',
+  'battery-low': 'the battery is low',
+  'charger-in': 'the charger goes in',
+  'charger-out': 'the charger comes out',
+  'cpu-busy': 'the processor is busy',
+  'memory-high': 'memory is nearly full',
+  hot: 'the PC is hot',
+  'disk-low': 'the drive is nearly full',
+  'network-lost': 'the network drops',
+  'network-back': 'the network is back',
+  'welcome-back': 'you come back to the PC',
+  'late-night': "it's late at night",
+  'window-gone': 'the window it sits on goes',
+}
 // The entries of the last control session kept in memory for /mini-bot log.
 const LOG_KEEP = 400
 // Mini's own session starts this long after the PC does, once the rush of programs at sign-in has passed.
@@ -59,6 +90,19 @@ const ANNOUNCE_KEEP_MS = 2 * 60 * 1000
 export const OFF_FLAG = 'turned-off'
 
 const fail = (status, error) => Object.assign(new Error(error), { status })
+
+/**
+ * The `about` line Claude sends with a designed move or add-on: as design_bot's (one line, cut to 160 characters), and
+ * plain text besides (no markup, no control or invisible characters), or the design is refused. None given is none.
+ */
+const aboutLine = raw => {
+  if (typeof raw !== 'string') return ''
+  const line = raw.replace(/\s+/g, ' ').trim().slice(0, MAX_ABOUT)
+  if (line === '') return ''
+  const plain = plainText(line, MAX_ABOUT)
+  if (plain === null) throw fail(400, `about is plain text of at most ${MAX_ABOUT} characters on one line, with no < or >.`)
+  return plain
+}
 
 // The notice that Mini Hub waits for the owner: a card with no Yes or No, as long as the hub tool waits.
 const NOTICE_WAIT_MS = 130 * 1000
@@ -102,7 +146,8 @@ const openHubShell = exe => {
 // On the phone, what only the PC has: the mouse and keyboard, the screen, the page in front, the companion's own
 // permission questions, starting with the PC, what the Windows overlay is asked to do, and Mini Hub's notice.
 const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/']
-const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear'])
+// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too.
+const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design'])
 const isPcOnly = (method, path) => PC_ONLY_ROUTES.has(`${method} ${path}`) || PC_ONLY_PREFIXES.some(prefix => path.startsWith(prefix))
 const NONCE = /^[0-9a-f]{32,128}$/
 
@@ -208,6 +253,12 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const settingsKey = () => {
     if (keyOf?.config !== config) keyOf = { config, key: configKey(config) }
     return keyOf.key
+  }
+  // The look of the bot on the screen, ready to draw (the art of what it wears), also once for each state of the settings.
+  let lookIs = null
+  const lookOf = () => {
+    if (lookIs?.config !== config) lookIs = { config, look: lookFor(activeProfile(config), ADDONS) }
+    return lookIs.look
   }
   const url = () => `http://127.0.0.1:${port}`
 
@@ -353,6 +404,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     pid: process.pid,
     startedAt,
     config,
+    look: lookOf(),
     overlay: { visible: isVisible(config), driver: overlay.name, isAttached: overlay.isAttached },
     permissions: permissions.snapshot(),
     indicator: indicatorFor(permissions, voice.snapshot().state === 'standby'),
@@ -390,6 +442,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const routes = {
     'GET /v1/health': () => ({ ok: true, version: VERSION, pid: process.pid }),
     'GET /v1/state': () => state(),
+    // The built-in add-ons, clips and moves, for the bot to draw and play.
+    'GET /v1/wardrobe': () => ({ addons: ADDONS, clips: CLIPS, habits: HABITS }),
     // The Claude Code side sends its whole copy (on connect, and after a change made there).
     'PUT /v1/config': body => {
       if (typeof body !== 'object' || body === null || Array.isArray(body)) throw fail(400, 'config must be an object')
@@ -509,6 +563,58 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
         if ('error' in adopted) return { error: adopted.error }
         setConfig(adopted.config)
         return { name: profile.name, isNew }
+      })
+      return { ticket }
+    },
+    // A move designed from the person's words, as a designed bot is: checked, shown playing beside the bot, and kept only
+    // if they press Use it in the panel. It is data the checker passed (designMove), never anything that runs.
+    'POST /v1/moves/design': body => {
+      if (!overlay.isAttached) throw fail(409, 'the bot is not on the screen to show the preview: /mini-bot start')
+      const designed = designMove(config, body)
+      if ('error' in designed) throw fail(400, designed.error)
+      const about = aboutLine(body.about)
+      const { move, profileId, isNew } = designed
+      const profile = config.profiles.find(p => p.id === profileId)
+      cards.dismiss('move-preview')
+      const ticket = cards.askTicket({
+        kind: 'move-preview',
+        text: [`Here is ${move.name}, the move for when ${WHEN_WORDS[move.habit.trigger] ?? move.habit.trigger}.`, about, 'Use it?'].filter(Boolean).join('\n'),
+        options: PREVIEW_OPTIONS,
+        waitMs: PREVIEW_WAIT_MS,
+        preview: { move, profile },
+      }, choice => {
+        if (choice !== 'use') return {}
+        const adopted = adoptMove(config, profileId, move)
+        if ('error' in adopted) return { error: adopted.error }
+        setConfig(adopted.config)
+        return { name: move.name, bot: profile.name, isNew }
+      })
+      return { ticket }
+    },
+    // An add-on designed from the person's words: shown on the crab in every state, kept and worn only on Use it.
+    'POST /v1/addons/design': body => {
+      if (!overlay.isAttached) throw fail(409, 'the bot is not on the screen to show the preview: /mini-bot start')
+      const designed = designAddon(config, body)
+      if ('error' in designed) throw fail(400, designed.error)
+      const about = aboutLine(body.about)
+      const { addon, profileId, isNew } = designed
+      // What the preview draws: the bot as it would be, wearing it. Worked out here and thrown away; nothing is kept.
+      const wearing = adoptAddon(config, profileId, addon)
+      if ('error' in wearing) throw fail(400, wearing.error)
+      const profile = wearing.config.profiles.find(p => p.id === profileId)
+      cards.dismiss('addon-preview')
+      const ticket = cards.askTicket({
+        kind: 'addon-preview',
+        text: [`Here is ${addon.name} for the ${addon.slot}, on ${profile.name}.`, about, 'Use it?'].filter(Boolean).join('\n'),
+        options: PREVIEW_OPTIONS,
+        waitMs: PREVIEW_WAIT_MS,
+        preview: { addon, profile },
+      }, choice => {
+        if (choice !== 'use') return {}
+        const adopted = adoptAddon(config, profileId, addon)
+        if ('error' in adopted) return { error: adopted.error }
+        setConfig(adopted.config)
+        return { name: addon.name, bot: profile.name, isNew }
       })
       return { ticket }
     },

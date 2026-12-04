@@ -3,6 +3,7 @@
 // again, so the state reads at a glance even at the smallest size.
 
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -21,12 +22,42 @@ namespace MiniBot
         public string Size = "medium";
         public Meal Meal;        // set while it is eating something dropped on it (or waiting to)
         public Sprite Sprite;    // the bot's own pixel art, when the avatar is "custom"
+        /// <summary>What Clawd wears, at most one per slot (only Clawd wears add-ons).</summary>
+        public List<Addon> Worn = new List<Addon>();
+        /// <summary>A pose set from outside (a move being played), or null for the standard pose of the state.</summary>
+        public PoseOverride Override;
 
         /// <summary>True for a bot that is drawn from its own pixel art.</summary>
         public bool IsCustom { get { return Avatar == "custom" && Sprite != null; } }
 
-        /// <summary>What tells this look from another, for the pictures made of it.</summary>
-        public string ArtKey { get { return Avatar + Skin + (IsCustom ? Sprite.Key : ""); } }
+        /// <summary>The add-ons drawn on this look: none unless it is Clawd.</summary>
+        public bool WearsAddons { get { return Avatar == "clawd" && Worn != null && Worn.Count > 0; } }
+
+        /// <summary>What tells this look from another, for the pictures made of it (a change of clothes is another picture).</summary>
+        public string ArtKey
+        {
+            get
+            {
+                string key = Avatar + Skin + (IsCustom ? Sprite.Key : "");
+                if (WearsAddons) foreach (var a in Worn) key += "|" + a.Key;
+                return key;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A pose set from outside the standard ones: Clawd's parts, a lift (whole cells up, 0 to 3) and a lean (whole
+    /// cells to the side, -2 to 2), which move every cell, add-ons included. `Held` names a held pose (sit, hang, peek,
+    /// nap, wave) or is null; Clawd draws each from its own parts (Clawd.cs). For a bot with its own pixel art,
+    /// `Picture` is one picture of a clip in its grid, and `Walking` shows its working picture as it goes.
+    /// </summary>
+    public class PoseOverride
+    {
+        public string Eyes = "open", Arms = "down", Feet = "both";
+        public int Lift, Lean;
+        public string Held;
+        public string[] Picture;
+        public bool Walking;
     }
 
     public static class Painter
@@ -55,8 +86,15 @@ namespace MiniBot
             return look.IsCustom ? look.Sprite.ArtHeight(s) : ArtHeight(look.Avatar, s);
         }
 
-        public static int PadX(int s) { return (int)(s * 0.14f); }
-        public static int PadTop(int s) { return (int)(s * 0.30f); }
+        /// <summary>
+        /// The room kept around Clawd in its window, the same for every look so that nothing moves when a hat goes on:
+        /// above it the tallest add-on (6 rows) and the highest lift (3), either side an item at its side (2) and the
+        /// widest lean (2), in whole cells of its art.
+        /// </summary>
+        public const int HeadroomRows = 9, SideCells = 4;
+
+        public static int PadX(int s) { return Math.Max((int)(s * 0.14f), SideCells * (s / 24)); }
+        public static int PadTop(int s) { return Math.Max((int)(s * 0.30f), HeadroomRows * (s / 24)); }
         public static int LabelHeight() { return Ui.Px(20); }
 
         public static Size WindowSize(Look look)
@@ -65,8 +103,18 @@ namespace MiniBot
             return new Size(s + 2 * PadX(s), PadTop(s) + ArtHeight(look, s) + (int)(s * 0.07f) + LabelHeight());
         }
 
+        /// <summary>How far down the bot's window its feet stand: the line it stands on when it walks a taskbar or a window's top.</summary>
+        public static int FeetY(Look look)
+        {
+            int s = BodyPx(look.Size);
+            if (look.IsCustom) return PadTop(s) + look.Sprite.Height * look.Sprite.Unit(s);
+            if (look.Avatar == "clawd" || look.Avatar == "custom") return PadTop(s) + 15 * (s / 24);
+            return PadTop(s) + (int)(s * 0.97f);
+        }
+
         public static bool IsAnimated(Look look, string phase, bool listening)
         {
+            if (look.Override != null) return true;
             if (look.Reduced) return false;
             if (look.Meal != null || look.Idle != "none") return true;
             return listening || phase == "sending" || phase == "thinking" || phase == "working";
@@ -131,13 +179,68 @@ namespace MiniBot
             var bmp = new Bitmap(px, px, PixelFormat32());
             using (var g = Smooth(bmp))
             {
-                var look = new Look { Avatar = of.Avatar, Skin = of.Skin, Sprite = of.Sprite, Idle = "none", Reduced = true };
-                float s = px * 0.92f;
-                // Pixel art is centred in the tile: it need not be as tall as it is wide.
-                float top = look.IsCustom ? Math.Max(px * 0.04f, (px - look.Sprite.ArtHeight(s)) / 2f) : px * 0.04f;
-                DrawCharacter(g, px * 0.04f, top, s, look, "idle", false, 0);
+                var look = new Look { Avatar = of.Avatar, Skin = of.Skin, Sprite = of.Sprite, Worn = IconWorn(of, px), Idle = "none", Reduced = true };
+                float x0, top, s;
+                IconPlace(look, px, out x0, out top, out s);
+                DrawCharacter(g, x0, top, s, look, "idle", false, 0);
             }
             return bmp;
+        }
+
+        /// <summary>The size of a cell of the crab in a tile of `px`: what it is drawn at with nothing on, and with anything on.</summary>
+        static int IconCell(int px) { return Math.Max(1, (int)Math.Floor(px * 0.92f / 24f)); }
+
+        /// <summary>
+        /// What the crab wears in a tile of `px`. The crab keeps its size whatever it wears: an item that would not fit
+        /// beside it at that size (a mug or a flag in a small tile) is left out of the tile, never the crab made smaller.
+        /// </summary>
+        static List<Addon> IconWorn(Look look, int px)
+        {
+            if (!look.WearsAddons) return look.Worn;
+            int u = IconCell(px);
+            var kept = new List<Addon>();
+            foreach (var a in look.Worn)
+            {
+                var trial = new List<Addon>(kept) { a };
+                var reach = Clawd.Reach(new Look { Avatar = look.Avatar, Worn = trial });
+                if (reach.Width * u <= px && reach.Height * u <= px) kept.Add(a);
+            }
+            return kept;
+        }
+
+        /// <summary>The top of what is drawn in the tile, in pixels: near the top, or higher if a tall hat needs the room.</summary>
+        static float IconReachTop(Rectangle reach, int u, int px)
+        {
+            return Math.Max(0f, Math.Min(px * 0.04f, px - reach.Height * u));
+        }
+
+        /// <summary>
+        /// Where the character goes in a square tile of `px`: its left, its top and its width. Pixel art is centred in the
+        /// tile (it need not be as tall as it is wide). Clawd sits at the top, at the same size whatever it wears; what it
+        /// wears and fits is drawn too, the crab moved down under a hat and in from an item at its side.
+        /// </summary>
+        static void IconPlace(Look look, int px, out float x0, out float top, out float s)
+        {
+            s = px * 0.92f;
+            x0 = px * 0.04f;
+            top = look.IsCustom ? Math.Max(px * 0.04f, (px - look.Sprite.ArtHeight(s)) / 2f) : px * 0.04f;
+            if (!look.WearsAddons) return;
+            var reach = Clawd.Reach(look);   // in cells, the crab's own 24 x 16 included
+            int u = IconCell(px);
+            s = 24 * u;
+            x0 = (px - reach.Width * u) / 2f - reach.X * u;
+            top = IconReachTop(reach, u, px) - reach.Y * u;
+        }
+
+        /// <summary>How far down a tile of `px` the middle of the character's picture is, for lining it up with text.</summary>
+        public static int IconMiddle(Look of, int px)
+        {
+            if (of.IsCustom) return px / 2;
+            var look = new Look { Avatar = of.Avatar, Skin = of.Skin, Sprite = of.Sprite, Worn = IconWorn(of, px) };
+            if (!look.WearsAddons) return (int)(px * 0.04f) + ArtHeight(look, (int)(px * 0.92f)) / 2;
+            var reach = Clawd.Reach(look);
+            int u = IconCell(px);
+            return (int)IconReachTop(reach, u, px) + reach.Height * u / 2;
         }
 
         /// <summary>The dropped file on its way to the mouth: a small page that shrinks as it goes in.</summary>
@@ -223,6 +326,16 @@ namespace MiniBot
                 : phase == "thinking" || phase == "sending" ? "thinking"
                 : phase == "working" ? "focused"
                 : "idle";
+
+            // A move being played: the character is moved by its lift and lean, shuts its eyes to nap, and bobs as it walks.
+            var o = look.Override;
+            if (o != null)
+            {
+                float cell = s / 24f;
+                x0 += o.Lean * cell;
+                bob = -o.Lift * cell - (o.Walking && (int)(t / 0.16) % 2 == 0 ? cell : 0f);
+                blink = o.Held == "nap" || o.Eyes == "closed";
+            }
 
             if (look.Meal != null && !look.Reduced)
             {

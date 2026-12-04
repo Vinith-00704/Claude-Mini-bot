@@ -3,7 +3,32 @@
 
 import { expect, mock, test } from 'claude-code/testing'
 
-import { checkSprite, configKey, designBot, adoptBot, normalizeConfig, patchProfile } from '../shared/config.mjs'
+import {
+  ADDON_SLOTS,
+  BUILTIN_ADDON_IDS,
+  BUILTIN_CLIP_IDS,
+  IDLE_HABIT_IDS,
+  PC_TRIGGERS,
+  REACTION_IDS,
+  adoptAddon,
+  adoptMove,
+  applyOp,
+  checkAddon,
+  checkClip,
+  checkHabit,
+  checkMove,
+  checkSprite,
+  configKey,
+  designAddon,
+  designBot,
+  designMove,
+  adoptBot,
+  keepWhatACopyCannotHold,
+  normalizeConfig,
+  patchProfile,
+  type Result,
+} from '../shared/config.mjs'
+import { ADDONS, CLIPS, HABITS } from '../shared/wardrobe.mjs'
 import { personaNote } from '../hooks/lib/bridge'
 import { buildCatalog, isBlocked } from '../hooks/lib/catalog'
 import { describeBot } from '../hooks/lib/computer'
@@ -281,6 +306,216 @@ test("a shared copy of the settings that lost a bot's art is put right from the 
   await tick()
   await tick()
   expect(paths().filter(p => p === 'GET /v1/state').length).toBe(before)
+})
+
+// ---- what the crab wears, and what it does ----
+
+const CAP = { id: 'cap', name: 'Cap', slot: 'head', palette: { a: '#2f6fdf', b: '#1b3f80' }, art: ['..aaaaaa..', '.aaaaaaaa.', 'bbbbbbbbbb'], at: [7, -3] }
+const MOONWALK = {
+  id: 'moonwalk',
+  name: 'Moonwalk',
+  on: true,
+  clip: {
+    steps: [
+      { eyes: 'left', arms: 'down', feet: 'left', lift: 0, lean: -1, ms: 150 },
+      { eyes: 'left', arms: 'down', feet: 'right', lift: 0, lean: -2, ms: 150 },
+    ],
+  },
+  habit: { trigger: 'idle', steps: [{ do: 'walk', to: 'taskbar' }, { do: 'play', clip: 'own', times: 2 }, { do: 'say', text: 'Smooth.' }, { do: 'wait', ms: 1500 }, { do: 'home' }] },
+}
+const ok = (result: Result) => {
+  if ('error' in result) throw new Error(result.error)
+  return result.config
+}
+
+test('an add-on is checked cell by cell, and says exactly what is wrong', async () => {
+  // A space is nothing too.
+  expect((checkAddon({ ...CAP, art: CAP.art.map(r => r.replace(/\./g, ' ')) }) as any).addon).toEqual(CAP)
+  const broken = (change: Record<string, unknown>) => (checkAddon({ ...CAP, ...change }) as { error: string }).error
+  const nine = Object.fromEntries('abcdefghi'.split('').map(k => [k, '#101010']))
+  expect(broken({ palette: nine })).toBe('An add-on has 8 colours at most.')
+  expect(broken({ art: ['a'.repeat(29)] })).toBe('art row 1 is 29 characters; an add-on is 28 wide at most.')
+  expect(broken({ art: ['aaaaaaaaaa', 'aaaaaaaaa'] })).toBe("art row 2 is 9 characters; every row is 10 (the first row's length).")
+  expect(broken({ art: [CAP.art[0], CAP.art[1], 'bbbbzbbbbb'] })).toBe('art row 3 uses "z", which is not in the palette. Use a palette key, or "." for nothing.')
+  expect(broken({ at: [7, -7] })).toBe('The cap reaches above the 6 rows of headroom: move "at" down or make the art shorter.')
+  expect(broken({ slot: 'tail' })).toBe('slot is one of: head, eyes, neck, feet, hand.')
+})
+
+test('a move is checked like a sprite, and every kind of wrong value is named', async () => {
+  const clawd = normalizeConfig(undefined).profiles[0]!
+  expect((checkMove(MOONWALK, clawd) as any).move).toEqual(MOONWALK)
+  const wrong = (move: unknown) => (checkMove(move, clawd) as { error: string }).error
+  const withStep = (step: Record<string, unknown>) => ({ ...MOONWALK, habit: { trigger: 'idle', steps: [step] } })
+  const withClipStep = (change: Record<string, unknown>) => ({ ...MOONWALK, clip: { steps: [{ ...MOONWALK.clip.steps[0], ...change }] } })
+  expect(wrong(withStep({ do: 'jump' }))).toBe('"jump" is not a step. The steps are: play, walk, sit, hang, peek, nap, wave, look-at-cursor, say, wait, home.')
+  expect(wrong(withClipStep({ lift: 4 }))).toBe('clip.steps[1].lift is a whole number from 0 to 3.')
+  expect(wrong(withClipStep({ ms: 50 }))).toBe('clip.steps[1].ms is a whole number from 60 to 2000.')
+  expect(wrong({ ...MOONWALK, clip: { steps: Array(41).fill(MOONWALK.clip.steps[0]) } })).toBe('A clip has 40 steps at most.')
+  expect(wrong({ ...MOONWALK, habit: { ...MOONWALK.habit, trigger: 'bored' } })).toBe(
+    'habit.trigger is one of: idle, thinking, working, done, battery-low, charger-in, charger-out, cpu-busy, memory-high, hot, disk-low, network-lost, network-back, welcome-back, late-night, window-gone.',
+  )
+  expect(wrong({ ...MOONWALK, habit: { trigger: 'working', steps: [{ do: 'say', text: 'Busy.' }] } })).toBe('A habit for working has exactly one step: play.')
+  expect(wrong({ ...MOONWALK, habit: { trigger: 'working', steps: [{ do: 'play', clip: 'own' }, { do: 'say', text: 'Busy.' }] } })).toBe('A habit for working has exactly one step: play.')
+  expect(wrong(withStep({ do: 'say', text: 'x'.repeat(61) }))).toBe('say is plain text of 1 to 60 characters on one line.')
+  expect(wrong(withStep({ do: 'say', text: 'two\nlines' }))).toBe('say is plain text of 1 to 60 characters on one line.')
+  expect(wrong(withStep({ do: 'walk', to: 'desk' }))).toBe('walk.to is one of: taskbar, window-top, screen-edge, cursor, home.')
+  const { clip: _clip, ...noClip } = MOONWALK
+  expect(wrong(noClip)).toBe('This move has no clip of its own: add "clip", or play a built-in one (droop, fan, shake, cheer, shiver, yawn, look-around, hop, stretch).')
+  expect(wrong(withStep({ do: 'walk', to: 'taskbar', run: 'calc' }))).toBe('steps[1] has "run", which is not part of a step.')
+})
+
+test('names and say are plain text: control, hidden and direction characters and markup are refused, not stripped', async () => {
+  const clawd = normalizeConfig(undefined).profiles[0]!
+  const char = (code: number) => String.fromCharCode(code)
+  const NAME = 'name is plain text of 1 to 40 characters on one line, with no < or >.'
+  const SAY = 'say is plain text of 1 to 60 characters on one line.'
+  const addonError = (name: string) => (checkAddon({ ...CAP, name }) as { error?: string }).error
+  const moveError = (name: string) => (checkMove({ ...MOONWALK, name }, clawd) as { error?: string }).error
+  const withSay = (text: string) => ({ ...MOONWALK, habit: { trigger: 'idle', steps: [{ do: 'say', text }] } })
+  const sayError = (text: string) => (checkMove(withSay(text), clawd) as { error?: string }).error
+  expect(addonError(`Cap${char(7)}`)).toBe(NAME)
+  expect(moveError(`Moon${char(1)}walk`)).toBe(NAME)
+  expect(addonError('<b>Cap</b>')).toBe(NAME)
+  expect(moveError('<b>Cap</b>')).toBe(NAME)
+  expect(moveError(`Moon${char(9)}walk`)).toBe(NAME)
+  expect(sayError('<script>')).toBe(SAY)
+  expect(sayError(`Hello ${char(0x202e)}olleh`)).toBe(SAY)
+  expect(sayError(`one${char(10)}two`)).toBe(SAY)
+  expect(sayError(`zero${char(0x200b)}width`)).toBe(SAY)
+  // Ordinary words pass as they are: an apostrophe, a number, a letter that is not Latin.
+  const name = `Ana's 2nd hat ${char(0x3a9)}`
+  const text = `It's 3 o'clock ${char(0x3a9)}`
+  expect((checkAddon({ ...CAP, name }) as any).addon.name).toBe(name)
+  expect((checkMove({ ...MOONWALK, name }, clawd) as any).move.name).toBe(name)
+  expect((checkMove(withSay(text), clawd) as any).move.habit.steps[0].text).toBe(text)
+})
+
+test('the built-in catalogue matches the ids the settings know, and every piece of it passes its checker', async () => {
+  expect(ADDONS).toHaveLength(13)
+  expect(Object.fromEntries(ADDON_SLOTS.map(slot => [slot, ADDONS.filter(a => a.slot === slot).map(a => a.id)]))).toEqual(BUILTIN_ADDON_IDS)
+  expect(CLIPS.map(c => c.id)).toEqual([...BUILTIN_CLIP_IDS])
+  expect(HABITS.map(h => h.id)).toEqual([...IDLE_HABIT_IDS, ...REACTION_IDS])
+  // One reaction for each thing the PC reports, and the idle habits for when nothing happens.
+  expect(HABITS.map(h => h.habit.trigger)).toEqual([...IDLE_HABIT_IDS.map(() => 'idle'), ...PC_TRIGGERS])
+  for (const addon of ADDONS) expect(checkAddon(addon)).toEqual({ addon })
+  for (const { id: _id, ...clip } of CLIPS) expect((checkClip(clip, undefined) as { error?: string }).error).toBeUndefined()
+  for (const { habit, clip } of HABITS) expect((checkHabit(habit, { hasOwnClip: clip !== undefined }) as { error?: string }).error).toBeUndefined()
+  // A built-in `say` may hold {n}, the reading that fired it: three characters at most.
+  const said = HABITS.flatMap(h => h.habit.steps).flatMap(s => (s.do === 'say' ? [s.text] : []))
+  expect(said.length).toBeGreaterThan(0)
+  for (const text of said) expect(text.replace('{n}', 'nnn').length).toBeLessThanOrEqual(60)
+})
+
+test('the move vocabulary is at its limits: 12 habit steps, 32 moves, 24 own add-ons', async () => {
+  const wait = { do: 'wait', ms: 200 }
+  expect((checkHabit({ trigger: 'idle', steps: Array(12).fill(wait) }, { hasOwnClip: false }) as { error?: string }).error).toBeUndefined()
+  expect(checkHabit({ trigger: 'idle', steps: Array(13).fill(wait) }, { hasOwnClip: false })).toEqual({ error: 'A habit has 12 steps at most.' })
+  let config = normalizeConfig(undefined)
+  for (let n = 1; n <= 32; n++) {
+    const designed = designMove(config, { name: `Move ${n}`, habit: { trigger: 'idle', steps: [wait] } }) as any
+    config = ok(adoptMove(config, designed.profileId, designed.move))
+  }
+  expect(config.profiles[0]!.moves).toHaveLength(32)
+  const full = 'A bot keeps 32 moves at most. The person can delete one in Customize > Moves.'
+  expect(adoptMove(config, 'default', { id: 'one-more', name: 'One more', on: true, habit: { trigger: 'idle', steps: [wait] } } as any)).toEqual({ error: full })
+  expect(designMove(config, { name: 'One more', habit: { trigger: 'idle', steps: [wait] } })).toEqual({ error: full })
+  for (let n = 1; n <= 24; n++) {
+    const designed = designAddon(config, { name: `Cap ${n}`, slot: 'head', palette: CAP.palette, art: CAP.art, at: CAP.at }) as any
+    expect(designed.addon.id).toBe(`my-cap-${n}`)
+    config = ok(adoptAddon(config, designed.profileId, designed.addon))
+  }
+  expect(config.profiles[0]!.addons).toHaveLength(24)
+  expect(config.profiles[0]!.wearing).toEqual({ head: 'my-cap-24' })
+  expect(adoptAddon(config, 'default', { ...CAP, id: 'my-cap-25', name: 'Cap 25' } as any)).toEqual({
+    error: 'A bot keeps 24 add-ons of its own at most. The person can delete one in Customize > Dress up.',
+  })
+})
+
+test('add-ons are for the crab, and each move gets an id of its own', async () => {
+  const pip = (adoptBot(normalizeConfig(undefined), (designBot(normalizeConfig(undefined), { name: 'Pip', sprite: FROG }) as any).profile) as any).config
+  expect(designAddon(pip, { name: 'Hat', slot: 'head', palette: CAP.palette, art: CAP.art, at: CAP.at })).toEqual({
+    error: 'Add-ons are for the crab. This bot has its own look: describe the hat in its design instead (design_bot).',
+  })
+  // A move for Pip is pictures in Pip's own grid; a crab's poses are not.
+  const pictures = { pictures: [{ rows: FROG.frames.idle, ms: 200 }] }
+  const nap = designMove(pip, { name: 'Nap', clip: pictures, habit: { trigger: 'idle', steps: [{ do: 'play', clip: 'own' }] } }) as any
+  expect([nap.move.id, nap.isNew, nap.move.clip.pictures[0].rows[1]]).toEqual(['nap-2', true, 'gkgggkgg'])
+  expect((designMove(pip, { name: 'Nap', clip: MOONWALK.clip, habit: MOONWALK.habit }) as any).error).toMatch(/its clip is "pictures"/)
+  const kept = ok(adoptMove(pip, nap.profileId, nap.move))
+  const again = designMove(kept, { name: 'Nap', clip: pictures, habit: { trigger: 'idle', steps: [{ do: 'play', clip: 'hop' }] } }) as any
+  expect(again.move.id).toBe('nap-3')
+  const changed = designMove(kept, { replace: 'nap', name: 'Long nap', habit: { trigger: 'idle', steps: [{ do: 'nap', ms: 9000 }] } }) as any
+  expect([changed.move.id, changed.isNew]).toEqual(['nap-2', false])
+  // Wearing, switching and deleting go through one change each.
+  let crab = normalizeConfig(undefined)
+  crab = ok(applyOp(crab, { op: 'wear', slot: 'head', id: 'crown' }))
+  expect(crab.profiles[0]!.wearing).toEqual({ head: 'crown' })
+  expect((applyOp(crab, { op: 'wear', slot: 'head', id: 'glasses' }) as any).error).toBe('There is no head add-on called "glasses".')
+  crab = ok(applyOp(crab, { op: 'wear', slot: 'head', id: null }))
+  expect(crab.profiles[0]!.wearing).toEqual({})
+  crab = ok(applyOp(crab, { op: 'switch-move', id: 'nap', on: false }))
+  expect(crab.profiles[0]!.play.off).toEqual(['nap'])
+  crab = ok(applyOp(crab, { op: 'switch-move', id: 'nap', on: true }))
+  expect(crab.profiles[0]!.play.off).toEqual([])
+  const own = designAddon(crab, { name: 'Pirate hat', slot: 'head', palette: CAP.palette, art: CAP.art, at: CAP.at }) as any
+  crab = ok(adoptAddon(crab, own.profileId, own.addon))
+  expect(crab.profiles[0]!.wearing).toEqual({ head: 'my-pirate-hat' })
+  crab = ok(applyOp(crab, { op: 'delete-addon', id: 'my-pirate-hat' }))
+  expect([crab.profiles[0]!.addons, crab.profiles[0]!.wearing]).toEqual([[], {}])
+  expect((applyOp(crab, { op: 'delete-move', id: 'nap' }) as any).error).toMatch(/built-in move cannot be deleted/)
+})
+
+test("a copy from a session that runs older code keeps every bot's add-ons, clothes, moves and play, and the PC status", async () => {
+  let current = normalizeConfig(undefined)
+  const addon = designAddon(current, { name: 'Red cap', slot: 'head', palette: CAP.palette, art: CAP.art, at: CAP.at }) as any
+  current = ok(adoptAddon(current, addon.profileId, addon.addon))
+  const move = designMove(current, { name: 'Moonwalk', clip: MOONWALK.clip, habit: MOONWALK.habit }) as any
+  current = ok(adoptMove(current, move.profileId, move.move))
+  current = ok(applyOp(current, { op: 'update', patch: { play: { often: 'often' }, wearing: { eyes: 'glasses' } } }))
+  current = ok(applyOp(current, { op: 'switch-move', id: 'react-hot', on: false }))
+  current = ok(applyOp(current, { op: 'settings', patch: { status: { strip: true, react: false } } }))
+  // What the older code writes back: version 4, and none of what is new.
+  const { status: _status, ...rest } = current
+  const v4copy = { ...rest, version: 4, profiles: current.profiles.map(({ addons: _a, wearing: _w, moves: _m, play: _p, ...p }) => p) }
+  const kept = normalizeConfig(keepWhatACopyCannotHold({ ...v4copy }, current))
+  expect(kept.profiles[0]).toEqual(current.profiles[0])
+  expect(kept.profiles[0]).toMatchObject({ wearing: { head: 'my-red-cap', eyes: 'glasses' }, play: { often: 'often', off: ['react-hot'] } })
+  expect(kept.status).toEqual({ strip: true, react: false })
+  // A newer copy without the status at all keeps it too. Only the bot changes the status, so a copy that says the strip
+  // is on does not turn it on in settings that have taken changes; settings that never took one are filled from it.
+  expect(normalizeConfig(keepWhatACopyCannotHold({ ...rest }, current)).status).toEqual({ strip: true, react: false })
+  const off = { ...ok(applyOp(current, { op: 'settings', patch: { status: { strip: false } } })), revision: 3 }
+  expect(normalizeConfig(keepWhatACopyCannotHold({ ...off, status: { strip: true, react: false } }, off)).status.strip).toBe(false)
+  const fresh = normalizeConfig(keepWhatACopyCannotHold({ ...off, status: { strip: true, react: false } }, normalizeConfig(undefined)))
+  expect([fresh.status.strip, fresh.profiles[0]!.moves.length, fresh.profiles[0]!.wearing]).toEqual([true, 1, { head: 'my-red-cap', eyes: 'glasses' }])
+})
+
+test('an older copy that went through the shared store, and so says it is current, still keeps add-ons, clothes, moves and the PC status', async () => {
+  let current = normalizeConfig(undefined)
+  const addon = designAddon(current, { name: 'Pirate hat', slot: 'head', palette: CAP.palette, art: CAP.art, at: CAP.at }) as any
+  current = ok(adoptAddon(current, addon.profileId, addon.addon))
+  const move = designMove(current, { name: 'Moonwalk', clip: MOONWALK.clip, habit: MOONWALK.habit }) as any
+  current = ok(adoptMove(current, move.profileId, move.move))
+  current = ok(applyOp(current, { op: 'switch-move', id: 'nap', on: false }))
+  current = ok(applyOp(current, { op: 'settings', patch: { status: { strip: true, react: false } } }))
+  // The runtime's settings, after the changes it took.
+  current = { ...current, revision: 9 }
+  // An older session writes the shared store back as version 4, without what is new; a newer session reads the store
+  // (which fills in the defaults and says version 5) and pushes the whole copy with its next typed change.
+  const { status: _status, ...rest } = current
+  const v4copy = { ...rest, version: 4, profiles: current.profiles.map(({ addons: _a, wearing: _w, moves: _m, play: _p, ...p }) => p) }
+  const stored = normalizeConfig(v4copy)
+  expect([stored.version, stored.profiles[0]!.moves.length, stored.status.strip]).toEqual([5, 0, false])
+  const pushed = normalizeConfig(keepWhatACopyCannotHold({ ...stored, profiles: stored.profiles.map(p => ({ ...p, appearance: { ...p.appearance, size: 'large' } })) }, current))
+  expect(pushed.profiles[0]).toMatchObject({ wearing: { head: 'my-pirate-hat' }, play: { off: ['nap'] }, appearance: { size: 'large' } })
+  expect([pushed.profiles[0]!.addons.length, pushed.profiles[0]!.moves.map(m => m.name)]).toEqual([1, ['Moonwalk']])
+  expect(pushed.status).toEqual({ strip: true, react: false })
+  // A bot the copy adds is added, and one it leaves out is deleted.
+  const added = ok(applyOp(stored, { op: 'create', name: 'Second' }))
+  expect(normalizeConfig(keepWhatACopyCannotHold(added, current)).profiles.map(p => p.name)).toEqual(['Mini', 'Second'])
+  const two = { ...added, revision: 10 }
+  const deleted = ok(applyOp(two, { op: 'delete', id: two.profiles[1]!.id }))
+  expect(normalizeConfig(keepWhatACopyCannotHold(deleted, two)).profiles.map(p => p.name)).toEqual(['Mini'])
 })
 
 // ---- how the bot talks ----

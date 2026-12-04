@@ -1,11 +1,10 @@
 // Sizes, fonts and colours. One scale factor for the screen's DPI, and the
-// palettes the panel and dialogs draw with.
+// palettes the panel, the menu and the dialogs draw with.
 //
-// The dark and light palettes are Claude Code's own: the values below are the
-// ones in its theme (claude, claudeShimmer, text, inactive, subtle, promptBorder,
-// success, error, warning, permission, userMessageBackground and the rest), so the
-// panel reads as a small piece of the terminal. A bot's accent colour replaces
-// `claude` only if the person picks another one.
+// The dark and light palettes are the Claude look of Mini Hub: black or cream
+// ground, ink outlines, a hard offset shadow, square corners and one orange
+// accent. A bot's accent colour replaces the orange only if the person picked
+// another one.
 
 using System;
 using System.Drawing;
@@ -14,15 +13,21 @@ namespace MiniBot
 {
     public class Palette
     {
+        // The names the panel has always drawn with, each mapped onto a token of the look (see PaletteFor).
         public Color Bg, Fg, Muted, Subtle, Field, UserMessage, Border, Accent, Shimmer, AccentText;
         public Color Success, Warning, Danger, Permission;
+        // The look's own names, for the menu, the preview and what comes after them.
+        public Color Card, CardBar, Soft, Ink2, Ink3, Shadow, OnAccent, Dots, Ok;
         public bool IsDark;
     }
 
     public static class Ui
     {
         public static float Scale = 1f;
-        static string monoFace;
+        static string monoFace, sansFace;
+
+        // From F:\mini-hub\design\tokens.json; keep in step by hand. Pixels at 100%, through Ui.Px.
+        public const int Outline = 2, ShadowCard = 4, ShadowButton = 3;
 
         public static void Init()
         {
@@ -39,16 +44,27 @@ namespace MiniBot
             return new Font("Segoe UI", points, style, GraphicsUnit.Point);
         }
 
-        /// <summary>The terminal font: Cascadia Mono where it exists, else Consolas.</summary>
+        /// <summary>The look's text face: Archivo where it is installed, else Segoe UI. Nothing is bundled or fetched.</summary>
+        public static Font Sans(float points, FontStyle style = FontStyle.Regular)
+        {
+            if (sansFace == null) sansFace = FirstInstalled(new[] { "Archivo" }, "Segoe UI");
+            return new Font(sansFace, points, style, GraphicsUnit.Point);
+        }
+
+        /// <summary>The terminal font: JetBrains Mono where it is installed, else Cascadia Mono, else Consolas.</summary>
         public static Font Mono(float points, FontStyle style = FontStyle.Regular)
         {
-            if (monoFace == null)
-            {
-                monoFace = "Consolas";
-                foreach (var family in FontFamily.Families)
-                    if (family.Name == "Cascadia Mono") { monoFace = "Cascadia Mono"; break; }
-            }
+            if (monoFace == null) monoFace = FirstInstalled(new[] { "JetBrains Mono", "Cascadia Mono" }, "Consolas");
             return new Font(monoFace, points, style, GraphicsUnit.Point);
+        }
+
+        /// <summary>The first of `wanted` that the PC has, looked up once per face; `otherwise` when it has none.</summary>
+        static string FirstInstalled(string[] wanted, string otherwise)
+        {
+            foreach (var name in wanted)
+                foreach (var family in FontFamily.Families)
+                    if (family.Name == name) return name;
+            return otherwise;
         }
 
         public static Color Hex(string hex)
@@ -109,37 +125,52 @@ namespace MiniBot
         public static Color Darken(Color c, float amount) { return Mix(c, Color.Black, amount); }
         public static Color Lighten(Color c, float amount) { return Mix(c, Color.White, amount); }
 
+        /// <summary>
+        /// The dark or the light column of the look. The panel's old names map onto the tokens (Bg = ground, Fg = ink,
+        /// Muted = ink-2, Subtle = ink-3, Field = soft, UserMessage = card-bar, Border = ink), so it takes the new colours
+        /// without a change of layout.
+        /// </summary>
         public static Palette PaletteFor(string theme, string accent)
         {
             bool light = theme == "light";
-            var a = AccentColor(accent);
-            // A colour of the person's own choosing still has to show against the panel, and carry text.
-            if (!light && Luma(a) < 0.2f) a = Lighten(a, 0.4f);
-            else if (light && Luma(a) > 0.85f) a = Darken(a, 0.35f);
-            var onAccent = Luma(a) > 0.66f ? Rgb(24, 24, 24) : Color.White;
-            // Claude Code's own shimmer for its own colour; a computed one for the others.
-            var shimmer = accent == "claude" || accent == null || accent == ""
-                ? (light ? Rgb(245, 149, 117) : Rgb(235, 159, 127))
-                : Lighten(a, 0.3f);
-            if (light)
-            {
-                return new Palette
+            // From F:\mini-hub\design\tokens.json; keep in step by hand.
+            var p = light
+                ? new Palette
                 {
                     IsDark = false,
-                    Bg = Rgb(255, 255, 255), Fg = Rgb(0, 0, 0), Muted = Rgb(102, 102, 102), Subtle = Rgb(175, 175, 175),
-                    Field = Rgb(245, 245, 245), UserMessage = Rgb(240, 240, 240), Border = Rgb(138, 138, 138),
-                    Accent = a, Shimmer = shimmer, AccentText = onAccent,
-                    Success = Rgb(44, 122, 57), Warning = Rgb(150, 108, 30), Danger = Rgb(171, 43, 63), Permission = Rgb(87, 105, 247)
+                    Bg = Hex("#F6F3EC"), Dots = Hex("#D9D4CA"), Card = Hex("#FFFFFF"), CardBar = Hex("#E9E5DC"), Soft = Hex("#E9E5DC"),
+                    Fg = Hex("#111111"), Ink2 = Hex("#4A4640"), Ink3 = Hex("#625C53"), Shadow = Hex("#111111"),
+                    Accent = Hex("#D9693F"), OnAccent = Hex("#000000"),
+                    Ok = Hex("#1F7A35"), Danger = Hex("#C42B24"), Warning = Hex("#9A6700"),
+                    Permission = Rgb(87, 105, 247)   // the tokens have none: Claude Code's own, as before
+                }
+                : new Palette
+                {
+                    IsDark = true,
+                    Bg = Hex("#000000"), Dots = Hex("#1C1C1C"), Card = Hex("#0A0A0A"), CardBar = Hex("#161616"), Soft = Hex("#242220"),
+                    Fg = Hex("#F2EEE6"), Ink2 = Hex("#B8B2A7"), Ink3 = Hex("#8A847A"), Shadow = Hex("#3A3631"),
+                    Accent = Hex("#D97757"), OnAccent = Hex("#000000"),
+                    Ok = Hex("#3FB950"), Danger = Hex("#F85149"), Warning = Hex("#E3B341"),
+                    Permission = Rgb(177, 185, 249)
                 };
-            }
-            return new Palette
+            p.Muted = p.Ink2;
+            p.Subtle = p.Ink3;
+            p.Field = p.Soft;
+            p.UserMessage = p.CardBar;
+            p.Border = p.Fg;
+            p.Success = p.Ok;
+            p.AccentText = p.OnAccent;
+            if (!(accent == "claude" || accent == null || accent == ""))
             {
-                IsDark = true,
-                Bg = Rgb(0, 0, 0), Fg = Rgb(255, 255, 255), Muted = Rgb(153, 153, 153), Subtle = Rgb(80, 80, 80),
-                Field = Rgb(38, 38, 38), UserMessage = Rgb(55, 55, 55), Border = Rgb(136, 136, 136),
-                Accent = a, Shimmer = shimmer, AccentText = onAccent,
-                Success = Rgb(78, 186, 101), Warning = Rgb(255, 193, 7), Danger = Rgb(255, 107, 128), Permission = Rgb(177, 185, 249)
-            };
+                // A colour of the person's own choosing still has to show against the panel, and carry text.
+                var a = AccentColor(accent);
+                if (!light && Luma(a) < 0.2f) a = Lighten(a, 0.4f);
+                else if (light && Luma(a) > 0.85f) a = Darken(a, 0.35f);
+                p.Accent = a;
+                p.AccentText = Luma(a) > 0.66f ? Rgb(24, 24, 24) : Color.White;
+            }
+            p.Shimmer = Lighten(p.Accent, 0.3f);
+            return p;
         }
     }
 }

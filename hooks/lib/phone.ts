@@ -214,6 +214,7 @@ const WITHOUT: Record<string, string> = {
   terminal: "open Claude Code from the Mini app's Brain screen",
   claude: "open Claude Code from the Mini app's Brain screen",
   cli: "open Claude Code from the Mini app's Brain screen",
+  teach: 'teach Mini a move on the PC, where its preview comes up',
   summarize: 'there is no page reader on the phone',
   summarise: 'there is no page reader on the phone',
   summary: 'there is no page reader on the phone',

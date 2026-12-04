@@ -80,7 +80,11 @@ namespace MiniBot
         public string Phase = "idle";
         public bool Listening;
         public int Opacity100 = 100;
+        /// <summary>The name under the bot: left out while it is away from home (on a window's top it would cover the title).</summary>
+        public bool ShowName = true;
         public bool IsDragging { get; private set; }
+        /// <summary>The left button is down on the bot (a click or the start of a drag): nothing else moves it meanwhile.</summary>
+        public bool IsPressed { get { return down && (Control.MouseButtons & MouseButtons.Left) != 0; } }
 
         bool down;
         Point pressScreen;
@@ -132,12 +136,12 @@ namespace MiniBot
             if ((Meal != null) != hadMeal) { hadMeal = Meal != null; force = true; }   // draw the last frame of a meal, and the plain bot after it
             bool animated = Painter.IsAnimated(Look, Phase, Listening);
             string key = Look.ArtKey + Look.Accent + Look.Name + Look.Size + Look.Idle + Look.Speed + Look.Reduced
-                + Phase + Listening + Opacity100;
+                + Phase + Listening + Opacity100 + ShowName + (Look.Override != null);
             if (!force && !animated && key == lastKey) return;
             lastKey = key;
             var size = Painter.WindowSize(Look);
             if (Size != size) Size = size;
-            using (var bmp = Painter.RenderWindow(Look, Phase, Listening, t, true))
+            using (var bmp = Painter.RenderWindow(Look, Phase, Listening, t, ShowName))
                 SetBitmap(bmp, (byte)(255 * Math.Max(20, Math.Min(100, Opacity100)) / 100));
         }
 
@@ -182,6 +186,13 @@ namespace MiniBot
         }
 
         protected override void OnPaintBackground(PaintEventArgs e) { }
+
+        /// <summary>The mouse was taken away mid-press (Alt+Tab, a prompt of Windows): no release will come, so the press ends here.</summary>
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (down && (Control.MouseButtons & MouseButtons.Left) == 0) { down = false; IsDragging = false; }
+        }
     }
 
     /// <summary>A small window that never takes the keyboard focus, for the access indicator.</summary>

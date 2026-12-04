@@ -1,6 +1,7 @@
-// The few controls the panel and the customization dialog are made of, drawn
-// by hand so they follow the bot's theme and accent: an icon button, a text
-// button and a strip of choices (text, colour swatches or avatar faces).
+// The few controls the panel and the small questions are made of, drawn by hand
+// so they follow the bot's theme and accent: the look's shapes, an icon button,
+// the prompt box, a text button, the voice meter, a rounded field and the name
+// question. Customize draws its own parts (CustomizeWindow.cs).
 
 using System;
 using System.Collections.Generic;
@@ -22,6 +23,73 @@ namespace MiniBot
             p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             p.CloseFigure();
             return p;
+        }
+
+        // ---- the Claude look: square corners, ink outlines, a hard offset shadow ----
+
+        /// <summary>The height of a card's title strip.</summary>
+        public static int TitleHeight() { return Ui.Px(26); }
+
+        /// <summary>
+        /// A card of the look: the hard shadow offset right and down, the card fill, then the ink outline. A card with a
+        /// title gets a title strip (three hollow squares and the title in mono bold capitals) above a rule.
+        /// `r` is the card itself; the shadow falls outside it, `shadow` pixels (at 100%) right and down.
+        /// </summary>
+        public static void Card(Graphics g, Rectangle r, Palette p, string title, int shadow = Ui.ShadowCard)
+        {
+            // Square edges on whole pixels: no smoothing, or the outline goes soft.
+            var smoothing = g.SmoothingMode;
+            var offset = g.PixelOffsetMode;
+            g.SmoothingMode = SmoothingMode.None;
+            g.PixelOffsetMode = PixelOffsetMode.None;
+            HardShadow(g, r, p, shadow);
+            using (var fill = new SolidBrush(p.Card)) g.FillRectangle(fill, r);
+            int line = Ui.Px(Ui.Outline);
+            if (!string.IsNullOrEmpty(title))
+            {
+                var strip = new Rectangle(r.X, r.Y, r.Width, TitleHeight());
+                using (var bar = new SolidBrush(p.CardBar)) g.FillRectangle(bar, strip);
+                using (var ink = new SolidBrush(p.Fg)) g.FillRectangle(ink, r.X, strip.Bottom - line, r.Width, line);
+                // Three small hollow squares, as on every window of the look.
+                int box = Ui.Px(7), gap = Ui.Px(4), x = r.X + Ui.Px(10), y = strip.Y + (strip.Height - line - box) / 2;
+                for (int i = 0; i < 3; i++) Frame(g, new Rectangle(x + i * (box + gap), y, box, box), p.Ink2, Math.Max(1, Ui.Px(1)));
+                int textX = x + 3 * (box + gap) + Ui.Px(4);
+                using (var font = Ui.Mono(8f, FontStyle.Bold))
+                    TextRenderer.DrawText(g, title.ToUpperInvariant(), font, new Rectangle(textX, strip.Y, r.Right - textX - Ui.Px(8), strip.Height - line), p.Fg,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+            Frame(g, r, p.Fg, line);
+            g.SmoothingMode = smoothing;
+            g.PixelOffsetMode = offset;
+        }
+
+        /// <summary>The look's shadow: no blur, the Shadow colour offset right and down by `offset` pixels (at 100%).</summary>
+        public static void HardShadow(Graphics g, Rectangle r, Palette p, int offset)
+        {
+            int d = Ui.Px(offset);
+            if (d <= 0) return;
+            using (var b = new SolidBrush(p.Shadow)) g.FillRectangle(b, r.X + d, r.Y + d, r.Width, r.Height);
+        }
+
+        /// <summary>A square outline `width` pixels thick, drawn inside `r`.</summary>
+        public static void Frame(Graphics g, Rectangle r, Color colour, int width)
+        {
+            using (var b = new SolidBrush(colour))
+            {
+                g.FillRectangle(b, r.X, r.Y, r.Width, width);
+                g.FillRectangle(b, r.X, r.Bottom - width, r.Width, width);
+                g.FillRectangle(b, r.X, r.Y, width, r.Height);
+                g.FillRectangle(b, r.Right - width, r.Y, width, r.Height);
+            }
+        }
+
+        /// <summary>The shape of a window that is one card and its shadow: nothing outside them is drawn or catches clicks.</summary>
+        public static Region CardRegion(Rectangle card, int shadow)
+        {
+            int d = Ui.Px(shadow);
+            var region = new Region(card);
+            region.Union(new Rectangle(card.X + d, card.Y + d, card.Width, card.Height));
+            return region;
         }
     }
 
@@ -190,43 +258,6 @@ namespace MiniBot
         }
     }
 
-    /// <summary>A wide button that shows the current choice; clicking it opens a list.</summary>
-    public class PickerButton : Control
-    {
-        public Palette Colors = Ui.PaletteFor("dark", "claude");
-        bool hover;
-
-        public PickerButton()
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint
-                | ControlStyles.ResizeRedraw, true);
-            Cursor = Cursors.Hand;
-            Font = Ui.Font(10f);
-            AccessibleRole = AccessibleRole.PushButton;
-            AccessibleName = "Choose bot";
-        }
-
-        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
-        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Parent != null ? Parent.BackColor : Colors.Bg);
-            using (var path = Shapes.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Height / 2f))
-            using (var b = new SolidBrush(hover ? Ui.Mix(Colors.Field, Colors.Fg, 0.06f) : Colors.Field))
-                g.FillPath(b, path);
-            using (var brush = new SolidBrush(Colors.Fg))
-            using (var format = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(Text, Font, brush, new RectangleF(Ui.Px(14), 0, Width - Ui.Px(40), Height), format);
-            float cx = Width - Ui.Px(18), cy = Height / 2f;
-            using (var pen = new Pen(Colors.Muted, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                g.DrawLines(pen, new[] { new PointF(cx - 4, cy - 2), new PointF(cx, cy + 2), new PointF(cx + 4, cy - 2) });
-        }
-    }
-
     public class TextButton : Control
     {
         public Palette Colors = Ui.PaletteFor("dark", "claude");
@@ -267,140 +298,6 @@ namespace MiniBot
             using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             using (var brush = new SolidBrush(ink))
                 g.DrawString(Text, Font, brush, new RectangleF(0, 0, Width, Height), format);
-        }
-    }
-
-    /// <summary>One choice out of several, shown as text, colour swatches or avatar faces.</summary>
-    public class ChoiceStrip : Control
-    {
-        public enum Style { Text, Color, Avatar }
-
-        public event EventHandler Changed;
-        public Palette Colors = Ui.PaletteFor("dark", "claude");
-        public Style Mode = Style.Text;
-        public string[] Keys = new string[0];
-        public string[] Labels = new string[0];
-        public string SkinForAvatars = "claude";
-        /// <summary>The art of the "custom" avatar: the bot's own pixel art, for its tile.</summary>
-        public Sprite CustomSprite;
-        string selected = "";
-        int hoverIndex = -1;
-        readonly Dictionary<string, Bitmap> icons = new Dictionary<string, Bitmap>();
-
-        public ChoiceStrip()
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint
-                | ControlStyles.ResizeRedraw, true);
-            Cursor = Cursors.Hand;
-            Font = Ui.Font(8.5f, FontStyle.Bold);
-            Height = Ui.Px(34);
-        }
-
-        public string Selected
-        {
-            get { return selected; }
-            set { if (selected != value) { selected = value; Invalidate(); } }
-        }
-
-        public void ClearIcons()
-        {
-            foreach (var b in icons.Values) b.Dispose();
-            icons.Clear();
-            Invalidate();
-        }
-
-        int IndexAt(Point p)
-        {
-            if (Keys.Length == 0) return -1;
-            int i = p.X * Keys.Length / Math.Max(1, Width);
-            return i < 0 || i >= Keys.Length ? -1 : i;
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            int i = IndexAt(e.Location);
-            if (i != hoverIndex) { hoverIndex = i; Invalidate(); }
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseLeave(EventArgs e) { hoverIndex = -1; Invalidate(); base.OnMouseLeave(e); }
-
-        protected override void OnMouseClick(MouseEventArgs e)
-        {
-            base.OnMouseClick(e);
-            int i = IndexAt(e.Location);
-            if (i < 0 || Keys[i] == selected) return;
-            selected = Keys[i];
-            Invalidate();
-            if (Changed != null) Changed(this, EventArgs.Empty);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Parent != null ? Parent.BackColor : Colors.Bg);
-            int n = Keys.Length;
-            if (n == 0) return;
-            float cell = Width / (float)n;
-            for (int i = 0; i < n; i++)
-            {
-                var r = new RectangleF(i * cell + 2, 1, cell - 4, Height - 3);
-                bool isSelected = Keys[i] == selected;
-                bool isHover = i == hoverIndex;
-                switch (Mode)
-                {
-                    case Style.Color:
-                        float d = Math.Min(r.Width, r.Height) * 0.72f;
-                        var dot = new RectangleF(r.X + (r.Width - d) / 2f, r.Y + (r.Height - d) / 2f, d, d);
-                        Color c = ColorFor(Keys[i]);
-                        if (isSelected)
-                            using (var ring = new Pen(Colors.Fg, 2.2f)) g.DrawEllipse(ring, dot.X - 3, dot.Y - 3, dot.Width + 6, dot.Height + 6);
-                        else if (isHover)
-                            using (var ring = new Pen(Colors.Muted, 1.5f)) g.DrawEllipse(ring, dot.X - 3, dot.Y - 3, dot.Width + 6, dot.Height + 6);
-                        using (var b = new SolidBrush(c)) g.FillEllipse(b, dot);
-                        break;
-                    case Style.Avatar:
-                        using (var path = Shapes.Round(r, 10))
-                        {
-                            using (var b = new SolidBrush(isSelected ? Ui.Mix(Colors.Field, Colors.Accent, 0.30f) : Colors.Field)) g.FillPath(b, path);
-                            if (isSelected) using (var pen = new Pen(Colors.Accent, 2f)) g.DrawPath(pen, path);
-                            else if (isHover) using (var pen = new Pen(Colors.Border, 1.5f)) g.DrawPath(pen, path);
-                        }
-                        var icon = IconFor(Keys[i], (int)Math.Min(r.Width, r.Height) - 6);
-                        g.DrawImage(icon, r.X + (r.Width - icon.Width) / 2f, r.Y + (r.Height - icon.Height) / 2f);
-                        break;
-                    default:
-                        using (var path = Shapes.Round(r, r.Height / 2f))
-                        using (var b = new SolidBrush(isSelected ? Colors.Accent : isHover ? Ui.Mix(Colors.Field, Colors.Fg, 0.08f) : Colors.Field))
-                            g.FillPath(b, path);
-                        using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                        using (var brush = new SolidBrush(isSelected ? Colors.AccentText : Colors.Fg))
-                            g.DrawString(i < Labels.Length ? Labels[i] : Keys[i], Font, brush, r, format);
-                        break;
-                }
-            }
-        }
-
-        Color ColorFor(string key)
-        {
-            // A strip of skins or of accents: the key says which.
-            foreach (var skin in new[] { "claude", "sunrise", "ocean", "forest", "berry", "slate" })
-                if (key == skin) return Ui.Skin(key);
-            return Ui.AccentColor(key);
-        }
-
-        Bitmap IconFor(string avatar, int px)
-        {
-            var look = new Look { Avatar = avatar, Skin = SkinForAvatars, Sprite = avatar == "custom" ? CustomSprite : null };
-            string id = look.ArtKey + px;
-            Bitmap b;
-            if (!icons.TryGetValue(id, out b))
-            {
-                b = Painter.RenderIcon(look, Math.Max(16, px));
-                icons[id] = b;
-            }
-            return b;
         }
     }
 
@@ -474,6 +371,97 @@ namespace MiniBot
                     var r = new RectangleF(left + i * step, (Height - h) / 2f, barW, h);
                     using (var path = Shapes.Round(r, barW / 2f)) g.FillPath(history[i] > 0.12f ? high : low, path);
                 }
+        }
+    }
+
+    /// <summary>A text box on a rounded background.</summary>
+    public class RoundField : Panel
+    {
+        public readonly TextBox Box = new TextBox();
+        public Palette Colors = Ui.PaletteFor("dark", "claude");
+
+        public RoundField()
+        {
+            Box.BorderStyle = BorderStyle.None;
+            Box.Font = Ui.Font(10f);
+            Controls.Add(Box);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Height = Ui.Px(34);
+        }
+
+        public void Apply(Palette p)
+        {
+            Colors = p;
+            BackColor = p.Bg;
+            Box.BackColor = p.Field;
+            Box.ForeColor = p.Fg;
+            Invalidate();
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            Box.SetBounds(Ui.Px(12), (Height - Box.PreferredHeight) / 2, Math.Max(10, Width - Ui.Px(24)), Box.PreferredHeight);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Shapes.Round(new RectangleF(0.5f, 0.5f, Width - 2, Height - 2), Height / 2f))
+            using (var b = new SolidBrush(Colors.Field))
+                e.Graphics.FillPath(b, path);
+        }
+    }
+
+    /// <summary>A small modal question with one line of text to answer.</summary>
+    public static class NamePrompt
+    {
+        public static string Ask(IWin32Window owner, Palette pal, string title, string message, string initial)
+        {
+            return Ask(owner, pal, title, message, initial, "Create", 40);
+        }
+
+        /// <summary>The same with its own button word and length, for a line longer than a name.</summary>
+        public static string Ask(IWin32Window owner, Palette pal, string title, string message, string initial, string okText, int maxLength)
+        {
+            using (var f = new Form())
+            {
+                f.Text = title;
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.MaximizeBox = false;
+                f.MinimizeBox = false;
+                f.ShowInTaskbar = false;
+                f.TopMost = true;
+                f.StartPosition = FormStartPosition.CenterParent;
+                f.ClientSize = new Size(Ui.Px(340), Ui.Px(148));
+                f.BackColor = pal.Bg;
+                f.ForeColor = pal.Fg;
+                f.Font = Ui.Font(9f);
+                var label = new Label { Text = message, AutoSize = false, ForeColor = pal.Fg, BackColor = pal.Bg };
+                label.SetBounds(Ui.Px(16), Ui.Px(14), Ui.Px(308), Ui.Px(22));
+                var field = new RoundField();
+                field.SetBounds(Ui.Px(16), Ui.Px(44), Ui.Px(308), Ui.Px(34));
+                field.Apply(pal);
+                field.Box.Text = initial;
+                field.Box.MaxLength = maxLength;
+                field.Box.AccessibleName = message;
+                var ok = new TextButton(okText) { Primary = true, Colors = pal, BackColor = pal.Bg };
+                var cancel = new TextButton("Cancel") { Colors = pal, BackColor = pal.Bg };
+                ok.SetBounds(Ui.Px(16) + Ui.Px(308) - Ui.Px(200), Ui.Px(96), Ui.Px(96), Ui.Px(34));
+                cancel.SetBounds(Ui.Px(16) + Ui.Px(308) - Ui.Px(96), Ui.Px(96), Ui.Px(96), Ui.Px(34));
+                string result = null;
+                ok.Click += delegate { result = field.Box.Text.Trim(); f.Close(); };
+                cancel.Click += delegate { f.Close(); };
+                field.Box.KeyDown += delegate (object s, KeyEventArgs e)
+                {
+                    if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; result = field.Box.Text.Trim(); f.Close(); }
+                    else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; f.Close(); }
+                };
+                f.Controls.AddRange(new Control[] { label, field, ok, cancel });
+                f.Shown += delegate { field.Box.Focus(); };
+                f.ShowDialog(owner);
+                return string.IsNullOrEmpty(result) ? null : result;
+            }
         }
     }
 }

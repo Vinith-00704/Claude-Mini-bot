@@ -37,6 +37,9 @@ namespace MiniBot
             foreach (var form in keepOut)
             {
                 if (form == null || form.IsDisposed || !form.IsHandleCreated || !form.Visible) continue;
+                // A window kept out of every capture for good (the bubble, the pill) stays so afterwards.
+                uint already;
+                if (Native.GetWindowDisplayAffinity(form.Handle, out already) && already == Native.WDA_EXCLUDEFROMCAPTURE) continue;
                 if (Native.SetWindowDisplayAffinity(form.Handle, Native.WDA_EXCLUDEFROMCAPTURE)) excluded.Add(form.Handle);
                 else { form.Hide(); hidden.Add(form); }
             }

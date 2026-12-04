@@ -2,7 +2,7 @@
 // everything the menu does can also be typed, which is also what works where
 // no one can answer a dialog.
 
-import { assistantCommand, autostartCommand, designCommand, fullAccessCommand, listenCommand, routinesCommand, addRoutineCommand, describeAssistant, summarizeCommand, terminalCommand } from './assistant'
+import { assistantCommand, autostartCommand, designCommand, fullAccessCommand, listenCommand, routinesCommand, addRoutineCommand, describeAssistant, summarizeCommand, teachCommand, terminalCommand } from './assistant'
 import { botMenu, createBot } from './bot-menu'
 import { isRuntimeOutdated } from './bridge'
 import { connect, getState, request } from './client'
@@ -41,12 +41,13 @@ const HELP = `Mini Bot: your floating character. Claude Code stays the intellige
   /mini-bot routine "<when>" <text> a prompt for Claude at a time, e.g. routine "daily 09:00" brief me
   /mini-bot status                  what is running, which bot, what access is in use
   /mini-bot settings [list]         change settings in a menu, or list them
-  /mini-bot set <field> <value>     e.g. set opacity 70, set skin ocean, set position bottom-left, set panel-size 520x300
+  /mini-bot set <field> <value>     e.g. set opacity 70, set size large, set position bottom-left, set panel-size 520x300
   /mini-bot permissions             see, grant or revoke screen, microphone and computer access
   /mini-bot permissions grant|revoke <screen|microphone|computer|all>
   /mini-bot screenshot              snip part of the screen and ask Claude about it
   /mini-bot summarize [what for]    have Claude read the page in front and sum it up
   /mini-bot design <description>    make a new bot from your words, e.g. design a sleepy blue owl, calm and brief
+  /mini-bot teach <words>           teach Mini a move, e.g. teach moonwalk when you're bored
   /mini-bot terminal                open Claude Code's own window beside the bot (Mini's own session)
   /mini-bot speech [install [small]]  check, or set up, accurate offline speech recognition
   /mini-bot update                  is a newer version out on GitHub, and how to install it
@@ -242,6 +243,8 @@ export async function runCommand($: Engine, input: string): Promise<string> {
         return summarizeCommand($, args)
       case 'design':
         return designCommand($, args)
+      case 'teach':
+        return teachCommand($, args)
       case 'terminal':
       case 'claude':
       case 'cli':

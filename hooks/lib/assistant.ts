@@ -13,6 +13,8 @@ import type { Engine, RuntimeState } from './types'
 const MIN_VERSION = 5
 /** The first companion that reads pages, shows a designed bot and opens Claude Code's own window. */
 const MIN_PAGE_VERSION = 6
+/** The first companion with moves and add-ons, and their previews. */
+const MIN_ALIVE_VERSION = 9
 const SUBMIT_AFTER_MS = 250
 const POLL_MS = 4000
 const PERMISSION_WAIT_MS = 5 * 60 * 1000
@@ -149,6 +151,20 @@ export async function designCommand($: Engine, args: string[]): Promise<string> 
   const text = `Design a Mini Bot for me: ${what}\n\n(Use the mini-bot:design-bot skill if you have it, then the design_bot tool, and show me the preview. Decide the details yourself rather than asking me first.)`
   submitSoon($, text)
   return 'Claude is designing it. A preview comes up beside the bot: press Use it there, or Try again.'
+}
+
+/**
+ * /mini-bot teach <what Mini should do, and when>: Claude makes the move and shows it playing beside the bot; nothing
+ * changes until the person presses Use it there. Moves are the PC bot's: on the phone `teach` is in phone.ts' WITHOUT.
+ */
+export async function teachCommand($: Engine, args: string[]): Promise<string> {
+  const what = args.join(' ').trim()
+  if (what === '') return "Say what Mini should do and when, for example: /mini-bot teach moonwalk along the taskbar when you're bored."
+  const found = await linkFor($, MIN_ALIVE_VERSION)
+  if ('message' in found) return found.message
+  const text = `Teach my Mini Bot a move: ${what}\n\n(Use the mini-bot:design-bot skill if you have it, then the design_move tool, and show me the preview. Decide the details yourself rather than asking me first.)`
+  submitSoon($, text)
+  return 'Claude is working out the move. A preview comes up beside the bot: press Use it there, or Try again.'
 }
 
 /** /mini-bot terminal: the real Claude Code of Mini's own session, in its own window beside the bot. */

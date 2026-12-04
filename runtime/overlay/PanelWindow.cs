@@ -37,6 +37,7 @@ namespace MiniBot
         public event Action OnboardingSkipped;
         public event Action InputEdited;                   // the person typed (cancels a pending voice send)
         public event Action<int, int> SizeCommitted;       // the person finished resizing: width and reply height, at 100% scaling
+        public event Action MenuKeyPressed;                // the menu key or Shift+F10 while the panel has the focus: the bot's menu
 
         public const string Chat = "chat", Consent = "consent", Onboarding = "onboarding";
 
@@ -1050,6 +1051,11 @@ namespace MiniBot
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if ((keyData == Keys.Apps || keyData == (Keys.Shift | Keys.F10)) && MenuKeyPressed != null)
+            {
+                MenuKeyPressed();
+                return true;
+            }
             // Ctrl+Alt+arrows: right and up grow the panel, left and down shrink it.
             if (mode == Chat && (keyData & Keys.Control) != 0 && (keyData & Keys.Alt) != 0 && (keyData & Keys.Shift) == 0)
             {

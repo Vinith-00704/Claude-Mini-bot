@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { checkSprite, designBot, normalizeConfig } from '../../shared/config.mjs'
+import { BUILTIN_CLIP_IDS, checkSprite, designAddon, designBot, designMove, normalizeConfig, plainText } from '../../shared/config.mjs'
+import { ADDONS } from '../../shared/wardrobe.mjs'
 import { createRuntime } from '../lib/runtime.mjs'
 
 const stubOverlay = () => ({ name: 'test', start() {}, stop() {}, isAttached: true })
@@ -310,6 +311,37 @@ test('the example in the design skill is a design the bot accepts', async () => 
   assert.ok(!('error' in checkSprite(example.sprite)))
 })
 
+/** The ```json blocks of one section of the design skill: from its heading to the next one. */
+const skillSection = async heading => {
+  const skill = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', 'design-bot', 'SKILL.md'), 'utf8')
+  const start = skill.indexOf(`\n${heading}\n`)
+  assert.ok(start >= 0, `the skill has the heading ${heading}`)
+  const rest = skill.slice(start + heading.length + 2)
+  const end = rest.search(/\n## /)
+  const section = end < 0 ? rest : rest.slice(0, end)
+  return [...section.matchAll(/```json\n([\s\S]*?)\n```/g)].map(m => JSON.parse(m[1]))
+}
+
+test('the move examples in the design skill are moves the bot accepts', async () => {
+  const examples = await skillSection('## Teaching a move')
+  assert.equal(examples.length, 2)
+  for (const example of examples) {
+    const designed = designMove(normalizeConfig(undefined), example)
+    assert.equal(designed.error, undefined)
+    // The line shown with the preview: plain text of 160 characters at most on one line, as the route takes it.
+    if ('about' in example) assert.equal(plainText(example.about, 160), example.about)
+  }
+})
+
+test('the add-on example in the design skill is an add-on the crab accepts', async () => {
+  const [example, ...more] = await skillSection('## An add-on')
+  assert.equal(more.length, 0)
+  const designed = designAddon(normalizeConfig(undefined), example)
+  assert.equal(designed.error, undefined)
+  assert.equal(designed.addon.slot, 'head')
+  if ('about' in example) assert.equal(plainText(example.about, 160), example.about)
+})
+
 // ---- Claude Code's own window, the new keys, and a reply as it is written ----
 
 test('Claude Code\'s side can ask for its own window to be brought up, and for nothing else it is not offered', async () => {
@@ -383,6 +415,48 @@ test('a copy of the settings from a session that runs older code does not take a
   const without = { ...after, profiles: after.profiles.filter(p => p.name !== 'Pip'), activeProfileId: 'default' }
   await api('PUT', '/v1/config', without)
   assert.deepEqual((await state()).config.profiles.map(p => p.name), ['Mini'])
+})
+
+// ---- what the crab wears, and what it does ----
+
+test('the state carries a ready-made look: the art of what Clawd wears, or the bot\'s own sprite and nothing worn', async () => {
+  assert.equal((await api('POST', '/v1/config/apply', { op: 'wear', slot: 'head', id: 'cap' })).status, 200)
+  const cap = ADDONS.find(a => a.id === 'cap')
+  assert.deepEqual((await state()).look, { avatar: 'clawd', skin: '#d77757', worn: [cap] })
+  const asked = await api('POST', '/v1/bots/design', { name: 'Pip', sprite: FROG })
+  await answerCard('use')
+  await cardTicket(asked.body.ticket)
+  const { look, config } = await state()
+  assert.deepEqual(look, { avatar: 'custom', skin: '#d77757', sprite: config.profiles[1].sprite, worn: [] })
+  const wardrobe = (await api('GET', '/v1/wardrobe')).body
+  assert.equal(wardrobe.addons.length, 13)
+  assert.deepEqual(wardrobe.clips.map(c => c.id), BUILTIN_CLIP_IDS)
+  assert.equal(wardrobe.habits.length, 18)
+  assert.equal((await api('GET', '/v1/health')).body.version, 9)
+})
+
+test('a copy of the settings from an older session does not take away moves, clothes or the PC status', async () => {
+  await api('POST', '/v1/config/apply', { op: 'wear', slot: 'eyes', id: 'glasses' })
+  await api('POST', '/v1/config/apply', { op: 'update', patch: { play: { often: 'rarely' } } })
+  await api('POST', '/v1/config/apply', { op: 'switch-move', id: 'nap', on: false })
+  await api('POST', '/v1/config/apply', { op: 'settings', patch: { status: { strip: true } } })
+  // A move, as the person keeps it: designed, shown, and Use it pressed in the bot.
+  const asked = await api('POST', '/v1/moves/design', { name: 'Wiggle', habit: { trigger: 'idle', steps: [{ do: 'play', clip: 'shake', times: 2 }] } })
+  assert.equal(asked.status, 200)
+  await answerCard('use')
+  await cardTicket(asked.body.ticket)
+  const full = (await state()).config
+  assert.equal(full.profiles[0].moves[0].id, 'wiggle')
+  // What the older code makes of these settings: version 4, no add-ons, clothes, moves, play or PC status.
+  const { status: _status, ...rest } = full
+  const older = { ...rest, version: 4, profiles: full.profiles.map(({ addons: _a, wearing: _w, moves: _m, play: _p, ...p }) => p), sound: { ...full.sound, volume: 35 } }
+  assert.equal((await api('PUT', '/v1/config', older)).status, 200)
+  const after = (await state()).config
+  assert.deepEqual(after.profiles[0].wearing, { eyes: 'glasses' })
+  assert.deepEqual(after.profiles[0].play, { on: true, often: 'rarely', off: ['nap'] })
+  assert.deepEqual(after.profiles[0].moves.map(m => m.name), ['Wiggle'])
+  assert.deepEqual(after.status, { strip: true, react: true })
+  assert.equal(after.sound.volume, 35, 'what it does hold is taken')
 })
 
 test('each session is told a mark of the settings, which changes when they do and not with their revision alone', async () => {

@@ -1,10 +1,16 @@
-// The preview of a bot that was designed from the person's description, shown with the question "Use it?".
+// The preview of something designed from the person's words, shown with the question "Use it?": a bot, a move it is to
+// learn, or an add-on for the crab.
 //
-// It shows the bot exactly as it would float on the screen, at its own size and with its name, and beside that
-// every state it can be in (resting, listening, thinking, working, done, a problem), each one moving as it will.
-// Nothing about the person's bots changes while this is up: only their answer in the panel makes the design real.
+// A bot is shown exactly as it would float on the screen, at its own size and with its name, and beside that every
+// state it can be in (resting, listening, thinking, working, done, a problem), each one moving as it will. A move plays
+// again and again on a small make-believe desktop (the same stage as in Customize), with when it plays in plain words
+// under it. An add-on is shown on the crab, at its real size and in all six states.
+//
+// It only shows. Nothing about the person's bots changes while this is up, and it has no buttons: only their answer in
+// the panel makes the design real. The names and words in it were written by Claude, so they are drawn as plain text.
 
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -14,14 +20,24 @@ namespace MiniBot
 {
     public class PreviewWindow : NoActivateForm
     {
+        enum Mode { Bot, Move, Addon }
+
         static readonly string[] Labels = { "Resting", "Listening", "Thinking", "Working", "Done", "A problem" };
         static readonly string[] Phases = { "idle", "idle", "thinking", "working", "completed", "error" };
+        const string Hint = "Nothing has changed yet. Answer in the bot's panel.";
 
         readonly Timer frame = new Timer();
         readonly DateTime opened = DateTime.UtcNow;
+        readonly StageView stage = new StageView { Visible = false };
         Look look = new Look();
         Palette pal = Ui.PaletteFor("dark", "claude");
         string heading = "";
+        Mode mode = Mode.Bot;
+        MoveDef move;
+        string when = "";
+
+        /// <summary>The PC's real number for a trigger now, or null (set by the bot): a move's {n} shows it, or is left out.</summary>
+        public Func<string, int?> ReadingFor;
 
         public PreviewWindow()
         {
@@ -30,12 +46,13 @@ namespace MiniBot
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
             frame.Interval = 50;
             frame.Tick += delegate { if (Visible) Invalidate(); };
+            Controls.Add(stage);
             Disposed += delegate { frame.Dispose(); };
         }
 
         int CellBody { get { return 24 * Math.Max(2, Ui.Px(60) / 24); } }
         int Margin_ { get { return Ui.Px(16); } }
-        int TitleH { get { return Ui.Px(30); } }
+        int TitleH { get { return Shapes.TitleHeight(); } }
         int HintH { get { return Ui.Px(24); } }
         int LabelH { get { return Ui.Px(18); } }
 
@@ -46,26 +63,94 @@ namespace MiniBot
             return new Size(s + Ui.Px(28), (int)(s * 0.36f) + Math.Max(s, Painter.ArtHeight(small, s)) + LabelH + Ui.Px(8));
         }
 
-        /// <summary>The bot to show, and the colours of its panel.</summary>
+        /// <summary>The bot to show, and the colours of its panel. A designed bot is shown as it was designed: it wears nothing.</summary>
         public void SetBot(Look bot, Palette palette, string name)
         {
+            bot.Worn = new List<Addon>();
+            Present(Mode.Bot, bot, palette, name, null);
+            AccessibleName = "Preview of the new bot";
+            AccessibleDescription = name;
+        }
+
+        /// <summary>A move the bot is to learn: the bot as it is, and the move playing in a loop on the small desktop.</summary>
+        public void SetMove(Look bot, MoveDef shown, Palette palette, string name)
+        {
+            Present(Mode.Move, bot, palette, name, shown);
+            AccessibleName = "Preview of the new move";
+            AccessibleDescription = name + ", " + when;
+        }
+
+        /// <summary>An add-on: the bot wearing it (the art it is given already has it on), at its own size and in every state.</summary>
+        public void SetAddon(Look botWearingIt, Palette palette, string name)
+        {
+            Present(Mode.Addon, botWearingIt, palette, name, null);
+            AccessibleName = "Preview of the new add-on";
+            AccessibleDescription = name;
+        }
+
+        void Present(Mode kind, Look bot, Palette palette, string name, MoveDef shown)
+        {
+            mode = kind;
             look = bot;
+            if (look.Worn == null) look.Worn = new List<Addon>();
+            move = shown;
+            when = shown != null ? "Plays " + CustomizeWindow.WhenWords(shown.Trigger) + "." : "";
             pal = palette;
-            heading = "✻ Preview: " + name;
-            BackColor = pal.Bg;
+            heading = "Preview · " + name;
+            BackColor = pal.Card;
             var actual = Painter.WindowSize(look);
             var cell = CellSize();
             int m = Margin_;
             int gridW = 3 * cell.Width, gridH = 2 * cell.Height;
             int bodyH = Math.Max(actual.Height, gridH);
-            var size = new Size(m + actual.Width + m + gridW + m, m + TitleH + bodyH + HintH + m);
+            // One card of the look, square, with its hard shadow outside it: the window is the card and the shadow.
+            var card = new Size(m + actual.Width + m + gridW + m, TitleH + m + bodyH + HintH + m);
+            var size = new Size(card.Width + Ui.Px(Ui.ShadowCard), card.Height + Ui.Px(Ui.ShadowCard));
             if (Size != size)
             {
                 Size = size;
-                using (var path = Shapes.Round(new RectangleF(0, 0, Width, Height), Ui.Px(10))) Region = new Region(path);
+                Region = Shapes.CardRegion(new Rectangle(Point.Empty, card), Ui.ShadowCard);
+            }
+            if (move != null)
+            {
+                // The stage takes the place of the six states; the line under it says when the move plays.
+                stage.Colors = pal;
+                stage.BackColor = pal.Bg;
+                stage.SetBounds(m + actual.Width + m, TitleH + m, gridW, gridH - LabelH - Ui.Px(8));
+                stage.Visible = true;
+                PlayMove();
+            }
+            else
+            {
+                stage.Stop();
+                stage.Visible = false;
             }
             frame.Start();
             Invalidate();
+        }
+
+        void PlayMove()
+        {
+            if (move == null) return;
+            // A reaction's {n} is the PC's real number for its trigger when there is one; with none, those words are left out.
+            int? reading = ReadingFor != null ? ReadingFor(move.Trigger) : null;
+            stage.Play(move, look, reading);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            // Hidden, it costs nothing; shown again (the same question still open), the move starts over.
+            if (!Visible)
+            {
+                frame.Stop();
+                stage.Stop();
+            }
+            else
+            {
+                frame.Start();
+                if (mode == Mode.Move) PlayMove();
+            }
         }
 
         /// <summary>
@@ -98,50 +183,55 @@ namespace MiniBot
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.Clear(pal.Bg);
+            g.Clear(pal.Card);
             double t = (DateTime.UtcNow - opened).TotalSeconds;
             int m = Margin_;
-
-            using (var border = new Pen(pal.Accent, Ui.Px(2)))
-            using (var path = Shapes.Round(new RectangleF(1, 1, Width - 3, Height - 3), Ui.Px(9)))
-                g.DrawPath(border, path);
-
-            using (var font = Ui.Mono(10.5f, FontStyle.Bold))
-            using (var brush = new SolidBrush(pal.Accent))
-            using (var format = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(heading, font, brush, new RectangleF(m, m - Ui.Px(2), Width - 2 * m, TitleH), format);
+            int shadow = Ui.Px(Ui.ShadowCard);
+            var cardRect = new Rectangle(0, 0, Width - shadow, Height - shadow);
+            Shapes.Card(g, cardRect, pal, heading);
 
             // As it would float on the screen: its own size, its name under it.
             var actual = Painter.WindowSize(look);
             var cell = CellSize();
-            int bodyTop = m + TitleH;
+            int bodyTop = TitleH + m;
             int bodyH = Math.Max(actual.Height, 2 * cell.Height);
             using (var bmp = Painter.RenderWindow(look, "idle", false, t, true))
                 g.DrawImageUnscaled(bmp, m, bodyTop + (bodyH - actual.Height) / 2);
 
-            // Every state, each moving as it will.
-            int s = CellBody;
             int gridX = m + actual.Width + m;
-            using (var font = Ui.Mono(8.5f))
-            using (var muted = new SolidBrush(pal.Muted))
-            using (var plate = new SolidBrush(pal.Field))
-            using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            if (mode == Mode.Move)
             {
-                for (int i = 0; i < Labels.Length; i++)
+                // The stage draws itself; under it, when the move plays.
+                Shapes.Frame(g, Rectangle.Inflate(stage.Bounds, Ui.Px(Ui.Outline), Ui.Px(Ui.Outline)), pal.Fg, Ui.Px(Ui.Outline));
+                using (var font = Ui.Mono(8.5f))
+                    TextRenderer.DrawText(g, when, font, new Rectangle(gridX, stage.Bottom + Ui.Px(6), 3 * cell.Width, LabelH), pal.Muted,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+            else
+            {
+                // Every state, each moving as it will, each in a small card of its own.
+                int s = CellBody;
+                int lift = Ui.Px(Ui.ShadowButton);
+                using (var font = Ui.Mono(8f))
+                using (var muted = new SolidBrush(pal.Muted))
+                using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    int cx = gridX + (i % 3) * cell.Width, cy = bodyTop + (i / 3) * cell.Height;
-                    var box = new RectangleF(cx + Ui.Px(3), cy + Ui.Px(3), cell.Width - Ui.Px(6), cell.Height - Ui.Px(6));
-                    using (var path = Shapes.Round(box, Ui.Px(8))) g.FillPath(plate, path);
-                    var state = g.Save();
-                    Painter.DrawCharacter(g, cx + (cell.Width - s) / 2f, cy + s * 0.36f, s, look, Phases[i], i == 1, t);
-                    g.Restore(state);
-                    g.DrawString(Labels[i], font, muted, new RectangleF(cx, cy + cell.Height - LabelH - Ui.Px(6), cell.Width, LabelH), format);
+                    for (int i = 0; i < Labels.Length; i++)
+                    {
+                        int cx = gridX + (i % 3) * cell.Width, cy = bodyTop + (i / 3) * cell.Height;
+                        var box = new Rectangle(cx + Ui.Px(3), cy + Ui.Px(3), cell.Width - Ui.Px(6) - lift, cell.Height - Ui.Px(6) - lift);
+                        Shapes.Card(g, box, pal, null, Ui.ShadowButton);
+                        var state = g.Save();
+                        Painter.DrawCharacter(g, cx + (cell.Width - lift - s) / 2f, cy + s * 0.36f, s, look, Phases[i], i == 1, t);
+                        g.Restore(state);
+                        g.DrawString(Labels[i], font, muted, new RectangleF(cx, cy + cell.Height - LabelH - Ui.Px(6) - lift, cell.Width - lift, LabelH), format);
+                    }
                 }
             }
 
             using (var font = Ui.Mono(8.5f))
             using (var muted = new SolidBrush(pal.Muted))
-                g.DrawString("Nothing has changed yet. Answer in the bot's panel.", font, muted, new RectangleF(m, Height - m - HintH + Ui.Px(6), Width - 2 * m, HintH));
+                g.DrawString(Hint, font, muted, new RectangleF(m, cardRect.Bottom - m - HintH + Ui.Px(6), cardRect.Width - 2 * m, HintH));
         }
     }
 }

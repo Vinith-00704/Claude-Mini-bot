@@ -103,6 +103,14 @@ namespace MiniBot
             return frames.TryGetValue(state, out list) ? list : null;
         }
 
+        /// <summary>Whether a picture is in this bot's grid: its height in rows, each its width.</summary>
+        bool Fits(string[] picture)
+        {
+            if (picture.Length != Height) return false;
+            foreach (var row in picture) if (row == null || row.Length != Width) return false;
+            return true;
+        }
+
         static string StateFor(string phase, bool listening)
         {
             if (listening) return "listening";
@@ -142,7 +150,25 @@ namespace MiniBot
             string[] picture = (own ?? idle)[0];
             int shift = 0, lift = 0;
 
-            if (!look.Reduced)
+            var o = look.Override;
+            if (o != null)
+            {
+                // A move being played: a picture of its clip, or the resting picture moved by the step's lift and lean;
+                // napping shows the blink picture, walking the working one.
+                picture = idle[0];
+                shift = Math.Max(-2, Math.Min(2, o.Lean));
+                lift = Math.Max(0, Math.Min(3, o.Lift));
+                if (o.Picture != null && Fits(o.Picture)) picture = o.Picture;
+                else if (o.Held == "nap") { var blink = Of("blink"); if (blink != null) picture = blink[0]; }
+                else if (o.Walking)
+                {
+                    var working = Of("working");
+                    int beat = (int)(time / 0.16) % 2;
+                    if (working != null) picture = working[beat % working.Count];
+                    else lift = Math.Max(lift, beat);
+                }
+            }
+            else if (!look.Reduced)
             {
                 if (own != null && own.Count > 1 && (state != "idle" || look.Idle != "none"))
                 {

@@ -36,6 +36,7 @@ const OWN: CatalogEntry[] = [
   { name: 'mini-bot screenshot', description: 'Snip part of the screen and ask Claude about it', source: 'bot' },
   { name: 'mini-bot summarize', description: 'Have Claude read the page in front and sum it up', source: 'bot' },
   { name: 'mini-bot design', description: 'Make a new bot from a description, e.g. design a sleepy blue owl', source: 'bot', takesArgs: true },
+  { name: 'mini-bot teach', description: 'Teach Mini a move, e.g. teach moonwalk when bored', source: 'bot', takesArgs: true },
   { name: 'mini-bot terminal', description: "Open Claude Code's own window beside the bot", source: 'bot' },
   { name: 'mini-bot speech', description: 'Which speech recognizer is in use', source: 'bot' },
   { name: 'mini-bot update', description: 'Is a newer version out on GitHub', source: 'bot' },

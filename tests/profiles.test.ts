@@ -191,7 +191,7 @@ test('a bot that still has the old factory look takes the new default; a customi
     ],
   }
   const migrated = normalizeConfig(old)
-  expect(migrated.version).toBe(4)
+  expect(migrated.version).toBe(5)
   expect(migrated.profiles.map(p => [p.name, p.avatar, p.appearance.skin])).toEqual([
     ['Mini', 'clawd', 'claude'],
     ['avis', 'ghost', 'sunrise'],
@@ -200,6 +200,16 @@ test('a bot that still has the old factory look takes the new default; a customi
   // Already at the new version: nothing is rewritten.
   const again = normalizeConfig(migrated)
   expect(again.profiles.map(p => p.avatar)).toEqual(['clawd', 'ghost', 'blob'])
+})
+
+test('settings from version 4 read as version 5, with play on, sometimes, and the PC status off but reactions on', async () => {
+  const read = normalizeConfig({ version: 4, profiles: [{ id: 'a', name: 'A' }] })
+  expect(read.version).toBe(5)
+  expect(read.profiles[0]).toMatchObject({ addons: [], wearing: {}, moves: [], play: { on: true, often: 'sometimes', off: [] } })
+  expect(read.status).toEqual({ strip: false, react: true })
+  // What the bot wears is a built-in add-on or one of its own; anything else is dropped.
+  expect(normalizeConfig({ version: 4, profiles: [{ id: 'a', name: 'A', wearing: { head: 'top-hat' } }] }).profiles[0]?.wearing).toEqual({})
+  expect(normalizeConfig({ version: 4, profiles: [{ id: 'a', name: 'A', wearing: { head: 'cap' } }] }).profiles[0]?.wearing).toEqual({ head: 'cap' })
 })
 
 test('a shortcut is written one way, and an unsafe or unknown one is refused', async () => {

@@ -515,7 +515,7 @@ namespace MiniBot
             return Within(delegate
             {
                 var el = AutomationElement.FromPoint(new System.Windows.Point(p.X, p.Y));
-                return el == null ? null : Describe(el);
+                return el == null || IsOwn(el) ? null : Describe(el);
             }, 1500);
         }
 
@@ -524,8 +524,18 @@ namespace MiniBot
             return Within(delegate
             {
                 var el = AutomationElement.FocusedElement;
-                return el == null ? null : Describe(el);
+                return el == null || IsOwn(el) ? null : Describe(el);
             }, 1500);
+        }
+
+        /// <summary>
+        /// A part of the bot's own windows is never described: their names can hold the PC's readings (the status strip
+        /// and panel), which stay in this process. A step there is refused anyway, as the bot's own window.
+        /// </summary>
+        static bool IsOwn(AutomationElement el)
+        {
+            try { return el.Current.ProcessId == (int)Places.OwnId; }
+            catch (ElementNotAvailableException) { return true; }
         }
 
         static Dictionary<string, object> Describe(AutomationElement el)

@@ -131,6 +131,8 @@ const CONTROL_LABELS: Record<string, string> = {
   screen_look: 'Looking at your screen',
   read_page: 'Reading the page',
   design_bot: 'Showing you the new bot',
+  design_move: 'Showing you the new move',
+  design_addon: 'Showing you the new add-on',
   get_bot: 'Looking at your bots',
   show_on_screen: 'Showing you where',
   add_routine: 'Adding a routine',
