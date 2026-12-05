@@ -1,10 +1,11 @@
 // Customize, in the Claude look: dress the crab up, and set up the bot and its panel.
 //
-// Four tabs. Dress up puts things on Clawd: choosing a tile wears it at once, on the preview here and on the bot on
+// Six tabs. Dress up puts things on Clawd: choosing a tile wears it at once, on the preview here and on the bot on
 // the screen, one change at a time through the runtime ("None" takes the slot off again). Moves lists what the bot does
 // by itself, grouped by when, each with its switch (at once, too), a play button that shows it on the small stage at
 // the top, and delete for the person's own; then Play around, How often and React to my PC. Bot and Panel are a draft
-// that only Save applies and Cancel throws away, as before.
+// that only Save applies and Cancel throws away, as before. Voice (VoicePage.cs) and Helpers (HelpersPage.cs) change things
+// at once, like Moves: the Gemini key and voice ID, and the calendar, heads-up, briefing and focus.
 //
 // The window fits the screen it opens on: when the pages are taller than there is room for, they scroll, and the foot
 // with its buttons stays on the screen.
@@ -34,8 +35,8 @@ namespace MiniBot
         public const string AskForAddon = "add-on";
         public const string AskForMove = "move";
 
-        static readonly string[] TabKeys = { "dress", "moves", "bot", "panel" };
-        static readonly string[] TabNames = { "Dress up", "Moves", "Bot", "Panel" };
+        static readonly string[] TabKeys = { "dress", "moves", "bot", "panel", "voice", "helpers" };
+        static readonly string[] TabNames = { "Dress up", "Moves", "Bot", "Panel", "Voice", "Helpers" };
         static readonly string[] SlotKeys = { "head", "eyes", "neck", "feet", "hand" };
         static readonly string[] SlotNames = { "Head", "Eyes", "Neck", "Feet", "Hand" };
         static readonly string[] KeyNames = { "toggle", "talk", "look", "summarize", "terminal" };
@@ -64,7 +65,7 @@ namespace MiniBot
         readonly LookButton bots = new LookButton("") { Picker = true };
         readonly LookButton btnNew = new LookButton("New");
         readonly LookButton btnDelete = new LookButton("Delete");
-        readonly TabButton[] tabs = new TabButton[4];
+        readonly TabButton[] tabs = new TabButton[6];
 
         // Dress up.
         readonly Panel dressPage = new Panel();
@@ -115,6 +116,10 @@ namespace MiniBot
         readonly LookButton btnResetPanel = new LookButton("Reset to default size");
         readonly Label[] keyValues = new Label[5];
 
+        // Voice and Helpers: pages of their own (VoicePage.cs, HelpersPage.cs), built with the window.
+        readonly VoicePage voicePage;
+        readonly HelpersPage helpersPage;
+
         // At the foot: a line of help or the error, and the buttons of the tab shown.
         readonly Label note = new Label();
         readonly LookButton btnDescribe = new LookButton("Describe a new one…");
@@ -138,6 +143,9 @@ namespace MiniBot
             Font = Ui.Sans(9f);
             DoubleBuffered = true;
 
+            voicePage = new VoicePage(api, stateChanged, PageSays);
+            helpersPage = new HelpersPage(api, stateChanged, PageSays);
+
             int m = Ui.Px(16), w = Ui.Px(840);
             int inner = w - 2 * m;
 
@@ -153,9 +161,9 @@ namespace MiniBot
 
             // The tabs.
             int tabsY = m + Ui.Px(37) + Ui.Px(14);
-            int[] widths = { Ui.Px(116), Ui.Px(104), Ui.Px(96), Ui.Px(96) };
+            int[] widths = { Ui.Px(116), Ui.Px(104), Ui.Px(96), Ui.Px(96), Ui.Px(96), Ui.Px(104) };
             int tx = m;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < TabKeys.Length; i++)
             {
                 var t = new TabButton(TabNames[i]);
                 t.SetBounds(tx, tabsY, widths[i], Ui.Px(42));
@@ -204,7 +212,7 @@ namespace MiniBot
                 if (tab == "dress") crab.Invalidate();
             };
             animation.Start();
-            FormClosed += delegate { animation.Stop(); animation.Dispose(); };
+            FormClosed += delegate { animation.Stop(); animation.Dispose(); voicePage.Stop(); };
             HandleCreated += delegate { TitleBar(); };
             ApplyPalette(pal);
             ShowTab("dress");
@@ -217,7 +225,7 @@ namespace MiniBot
         /// <summary>The height the pages are laid out for; on a screen with less room they scroll.</summary>
         static int NaturalPageHeight { get { return Ui.Px(470); } }
 
-        Panel[] Pages { get { return new[] { dressPage, movesPage, botPage, panelPage }; } }
+        Panel[] Pages { get { return new Panel[] { dressPage, movesPage, botPage, panelPage, voicePage, helpersPage }; } }
 
         /// <summary>
         /// Sizes the window to the room on the screen: the pages as tall as fits (they scroll when that is less than
@@ -235,6 +243,8 @@ namespace MiniBot
             int bar = scrolls ? SystemInformation.VerticalScrollBarWidth : 0;
             foreach (var page in Pages)
             {
+                // Voice and Helpers scroll inside themselves.
+                if (page is ScrollPage) { page.SetBounds(m, pageY, inner + bar, pageH); continue; }
                 page.AutoScroll = scrolls;
                 page.AutoScrollMinSize = scrolls ? new Size(0, natural) : Size.Empty;
                 page.SetBounds(m, pageY, inner + bar, pageH);
@@ -464,10 +474,12 @@ namespace MiniBot
             movesPage.Visible = tab == "moves";
             botPage.Visible = tab == "bot";
             panelPage.Visible = tab == "panel";
+            voicePage.Visible = tab == "voice";
+            helpersPage.Visible = tab == "helpers";
             if (tab != "moves") stage.Stop();
             bool dress = tab == "dress";
-            // Dress up and Moves change things at once: they have Close, not Save and Cancel.
-            bool atOnce = dress || tab == "moves";
+            // Dress up, Moves, Voice and Helpers change things at once: they have Close, not Save and Cancel.
+            bool atOnce = dress || tab == "moves" || tab == "voice" || tab == "helpers";
             btnClose.Visible = atOnce;
             btnDescribe.Visible = dress && isCrab && askClaude != null;
             btnSave.Visible = !atOnce;
@@ -534,6 +546,8 @@ namespace MiniBot
         void ApplyPalette(Palette p)
         {
             pal = p;
+            voicePage.UsePalette(p);
+            helpersPage.UsePalette(p);
             BackColor = p.Bg;
             ForeColor = p.Fg;
             Theme(this);
@@ -572,7 +586,7 @@ namespace MiniBot
         void ShowNote()
         {
             bool isError = error.Length > 0;
-            note.Text = isError ? error : tab == "dress" && isCrab ? DressHint : tab == "moves" ? MovesHint : "";
+            note.Text = isError ? error : tab == "dress" && isCrab ? DressHint : tab == "moves" || tab == "voice" || tab == "helpers" ? MovesHint : "";
             note.Tag = isError ? "danger" : "muted";
             note.ForeColor = isError ? pal.Danger : pal.Ink2;
         }
@@ -581,6 +595,36 @@ namespace MiniBot
         {
             error = text ?? "";
             ShowNote();
+        }
+
+        /// <summary>What the Voice and Helpers pages report (a failure in plain words, or "" to clear it) goes to the foot of the window.</summary>
+        void PageSays(string text) { SetError(text); }
+
+        /// <summary>Every look at the state, for the Voice and Helpers pages (the bot sends it on each, while the window is open).</summary>
+        public void StateSays(Dictionary<string, object> st)
+        {
+            voicePage.StateSays(st);
+            helpersPage.StateSays(st);
+        }
+
+        /// <summary>Asks for the microphone on the bot's own card (set by the bot; Learn my voice needs it). The owner's click on the card is the only yes.</summary>
+        public Action AskMicrophone
+        {
+            get { return voicePage.AskMicrophone; }
+            set { voicePage.AskMicrophone = value; }
+        }
+
+        /// <summary>The bot's microphone card (asked for by Learn my voice) was answered "Not now".</summary>
+        public void MicrophoneDeclined()
+        {
+            voicePage.MicrophoneDeclined();
+        }
+
+        /// <summary>Told true while the Voice page may be using the microphone, then false (so the name listener keeps off it).</summary>
+        public Action<bool> LearningVoice
+        {
+            get { return voicePage.LearningVoice; }
+            set { voicePage.LearningVoice = value; }
         }
 
         // ---- the draft (Bot and Panel) ----
@@ -654,6 +698,7 @@ namespace MiniBot
         public void LoadState(Dictionary<string, object> st, bool force)
         {
             state = st;
+            StateSays(st);
             var cfg = Json.Obj(st, "config");
             var profiles = Profiles();
             if (profiles.Count == 0) return;

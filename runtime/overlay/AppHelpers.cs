@@ -23,6 +23,8 @@ namespace MiniBot
         Palette helperPalette = Ui.PaletteFor("dark", "claude");
         string joinCardId, joinUrl;   // the heads-up shown now and its link, as it was shown
         string saidCardId;            // the information card last said aloud, so it is said once
+        bool learningVoice;           // the Voice page may be listening (Learn my voice): the name listener keeps off the microphone
+        bool micAskedForVoice;        // the microphone card up now was asked for by the Voice page: Allow grants it and starts no dictation
         DateTime markedUntil = DateTime.MinValue;   // computer control's brief ring on a spot is up until then
 
         bool FocusOn() { return Json.Bool(Json.Obj(st, "focus"), "on"); }
@@ -32,6 +34,18 @@ namespace MiniBot
         {
             if (!FocusOn() || cardId != null) return false;
             return Json.Str(Json.Obj(Json.Obj(st, "computer"), "question"), "id").Length == 0 && Json.Str(Json.Obj(st, "card"), "id").Length == 0;
+        }
+
+        /// <summary>
+        /// Learn my voice needs the microphone: the same card as everywhere (the same grant, kept for good), with words that say what the
+        /// Voice page does with it. Only the owner's click on Allow grants it; this puts the card up and nothing more.
+        /// </summary>
+        void AskMicrophoneForVoice()
+        {
+            if (!bot.Visible) SetVisible(true);
+            ShowPanel();
+            micAskedForVoice = true;
+            panel.ShowConsent("Let " + look.Name + " listen through your microphone, so you can teach it your voice? It listens while you press Record on the Voice page, and it only listens otherwise while you use the mic button, hold Space in the prompt or press the talk key. A red indicator shows the whole time, and you can turn it off any time (right-click the bot > Permissions).");
         }
 
         /// <summary>On each look at the state: the tags beside the reply, and the to-do window when the list changed elsewhere.</summary>

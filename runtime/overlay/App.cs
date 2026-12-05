@@ -230,7 +230,14 @@ namespace MiniBot
             panel.SettingsRequested += OpenSettings;
             panel.CloseRequested += HidePanel;
             panel.ConsentAllowed += GrantMicrophone;
-            panel.ConsentDeclined += delegate { panel.EndConsent(); };
+            panel.ConsentDeclined += delegate
+            {
+                // Asked for by the Voice page: it stops waiting at once (and so does the hold on the name listener).
+                bool forVoice = micAskedForVoice;
+                micAskedForVoice = false;
+                panel.EndConsent();
+                if (forVoice && settings != null && !settings.IsDisposed) settings.MicrophoneDeclined();
+            };
             panel.OnboardingContinued += FinishOnboarding;
             panel.OnboardingSkipped += delegate { FinishOnboarding(""); };
             panel.ChoiceMade += OnChoice;
@@ -767,6 +774,8 @@ namespace MiniBot
                 lastRevision = revision;
                 if (settings != null && !settings.IsDisposed && settings.Visible) settings.LoadState(st, false);
             }
+            // Customize's Voice and Helpers pages follow every look at the state (the key, the card, the microphone).
+            if (settings != null && !settings.IsDisposed && settings.Visible) settings.StateSays(st);
 
             if (visible && !Json.Bool(cfg, "onboarded") && !onboardingShown)
             {
@@ -971,6 +980,7 @@ namespace MiniBot
             var mic = Json.Obj(Json.Obj(st, "permissions"), "microphone");
             if (!Json.Bool(mic, "granted"))
             {
+                micAskedForVoice = false;
                 panel.ShowConsent("Let " + look.Name + " listen through your microphone? It only listens while you use the mic button, hold Space in the prompt or press the talk key, a red indicator shows the whole time, and you can turn it off any time (right-click the bot > Permissions).");
                 return;
             }
@@ -988,7 +998,10 @@ namespace MiniBot
             });
             panel.EndConsent();
             holdToTalk = false;   // the key may be long released by the time Allow is pressed
-            if (ok) { Refresh(); StartListening(); }
+            // Asked for by the Voice page (Learn my voice): the page does the listening, not dictation.
+            bool forVoice = micAskedForVoice;
+            micAskedForVoice = false;
+            if (ok) { Refresh(); if (!forVoice) StartListening(); }
         }
 
         void StartListening()
@@ -1325,6 +1338,9 @@ namespace MiniBot
                 settings = new CustomizeWindow(api, delegate (Dictionary<string, object> s) { st = s; Apply(); }, AskClaude);
                 // A reaction played on the stage shows the PC's real number, or none.
                 settings.ReadingFor = ReadingFor;
+                // Learn my voice (the Voice page) needs the microphone: asked on the bot's own card, and the name listener keeps off it.
+                settings.AskMicrophone = AskMicrophoneForVoice;
+                settings.LearningVoice = delegate (bool on) { learningVoice = on; UpdateWakePause(); };
             }
             settings.LoadState(st, isNew);
             settings.ShowTab(tab);
@@ -1736,7 +1752,7 @@ namespace MiniBot
 
         void UpdateWakePause()
         {
-            if (wake != null) wake.Paused = isLocked || (dict != null && dict.IsActive) || TalkLiveShows();
+            if (wake != null) wake.Paused = isLocked || (dict != null && dict.IsActive) || TalkLiveShows() || learningVoice;
         }
 
         /// <summary>The small mark that says the microphone is on for the bot's name. It is not the character's to hide.</summary>
@@ -1812,6 +1828,7 @@ namespace MiniBot
             {
                 if (!bot.Visible) SetVisible(true);
                 ShowPanel();
+                micAskedForVoice = false;
                 panel.ShowConsent("Let " + look.Name + " listen through your microphone? It only listens while you use the mic button, hold Space in the prompt or press the talk key, a red indicator shows the whole time, and you can turn it off any time (right-click the bot > Permissions).");
                 return;
             }
