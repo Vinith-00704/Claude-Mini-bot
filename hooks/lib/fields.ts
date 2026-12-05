@@ -235,6 +235,20 @@ function keyField(id: string, label: string, name: 'talk' | 'look' | 'summarize'
   }
 }
 
+/**
+ * A voice setting that only the owner's own click in the bot may switch on (it widens what leaves the PC or what the microphone
+ * may hear): asking Claude Code's side to turn it on is refused with a plain sentence. Switching it off goes through as any other.
+ */
+const ownerSwitchesOn = (key: 'quickChat' | 'headphones', what: string, field: Field): Field => ({
+  ...field,
+  apply: (config, profileId, raw) => {
+    const applied = field.apply(config, profileId, raw)
+    if ('error' in applied) return applied
+    if (applied.config.voice[key] && !config.voice[key]) return { error: `Only you can switch ${what} on: open Customize > Voice in the bot and use the switch there. Switching it off works from here.` }
+    return applied
+  },
+})
+
 /** A voice field: it can also be named as it is written in the configuration, and its change goes to the companion as a named change. */
 const at = (path: string, field: Field): Field => ({ ...field, path, viaCompanion: true })
 
@@ -369,9 +383,10 @@ export const FIELDS: Field[] = [
   keyField('talk-live-key', 'Key that starts and stops Talk live (Gemini)', 'talkLive', DEFAULT_TALK_LIVE_KEY),
   // Gemini and the helpers. The labels are the ones the checks in shared/config.mjs use in their sentences. The Gemini key, the calendar link
   // and the voiceprint are not here: they are never settings. Nor is voice ID: switching it off lets every voice ask for anything, so only
-  // the owner's own click in the bot changes it (the runtime refuses it from anywhere else).
-  at('voice.quickChat', boolField('quick-chat', 'voice', 'Quick chat by Gemini', c => c.voice.quickChat, { scope: 'global', patch: quickChat => ({ voice: { quickChat } }) })),
-  at('voice.headphones', boolField('headphones', 'voice', 'Headphones', c => c.voice.headphones, { scope: 'global', patch: headphones => ({ voice: { headphones } }) })),
+  // the owner's own click in the bot changes it (the runtime refuses it from anywhere else). Quick chat and headphones are here, but
+  // switching either on is the owner's click in the bot too (ownerSwitchesOn; the runtime refuses it from anywhere else as well).
+  at('voice.quickChat', ownerSwitchesOn('quickChat', 'Quick chat', boolField('quick-chat', 'voice', 'Quick chat by Gemini', c => c.voice.quickChat, { scope: 'global', patch: quickChat => ({ voice: { quickChat } }) }))),
+  at('voice.headphones', ownerSwitchesOn('headphones', '"I use headphones"', boolField('headphones', 'voice', 'Headphones', c => c.voice.headphones, { scope: 'global', patch: headphones => ({ voice: { headphones } }) }))),
   at('voice.headsUpMinutes', numberField('heads-up-minutes', 'voice', 'Heads-up minutes', [...HEADS_UP_RANGE], ['0', '5', '10', '15'], c => c.voice.headsUpMinutes, { scope: 'global', patch: headsUpMinutes => ({ voice: { headsUpMinutes } }) }, ' minutes')),
   at('voice.headsUpSay', boolField('heads-up-say', 'voice', 'Say the heads-up aloud', c => c.voice.headsUpSay, { scope: 'global', patch: headsUpSay => ({ voice: { headsUpSay } }) })),
   at('voice.briefing.days', choiceField('briefing-days', 'voice', 'Briefing days', BRIEFING_DAYS, c => c.voice.briefing.days, { scope: 'global', patch: days => ({ voice: { briefing: { days } } }) })),

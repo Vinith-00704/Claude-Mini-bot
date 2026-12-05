@@ -182,7 +182,7 @@ namespace MiniBot
             if (Visible) Present();
         }
 
-        /// <summary>Changes one or more of the voice settings; `asOwner` is the overlay-key route (only switching voice ID off needs it).</summary>
+        /// <summary>Changes one or more of the voice settings; `asOwner` is the overlay-key route (switching voice ID off, Quick chat on and headphones on need it).</summary>
         protected bool Setting(Dictionary<string, object> voicePatch, bool asOwner)
         {
             var op = new Dictionary<string, object>
@@ -235,6 +235,8 @@ namespace MiniBot
         public Action AskMicrophone;
         /// <summary>Told true while this page may be using the microphone (so the name listener keeps off it), then false.</summary>
         public Action<bool> LearningVoice;
+        /// <summary>Set by the bot: whether Talk live has the microphone (on, or being started). One microphone, one owner of it.</summary>
+        public Func<bool> TalkLiveBusy;
 
         // The Gemini key.
         readonly CardPanel keyCard;
@@ -323,7 +325,8 @@ namespace MiniBot
             keyNote = MakeText(chatCard, "muted", false);
             keyNote.Text = "Change it with /mini-bot set talk-live-key.";
             quickChat.Changed += delegate { OnQuickChat(quickChat.On); };
-            headphones.Changed += delegate { Setting(new Dictionary<string, object> { { "headphones", headphones.On } }, false); };
+            // Switching headphones on is the owner's own click, so it goes the way only the bot can; off asks nothing.
+            headphones.Changed += delegate { Setting(new Dictionary<string, object> { { "headphones", headphones.On } }, headphones.On); };
 
             idCard = MakeCard("Voice ID");
             idLabel = MakeText(idCard, "label", true);
@@ -718,7 +721,7 @@ namespace MiniBot
             if (!Json.Bool(Json.Obj(st, "gemini"), "keyPresent")) { chatText = "Add a Gemini key first."; chatIsError = true; Present(); return; }
             if (Json.Bool(Json.Obj(st, "trust"), "gemini"))
             {
-                Setting(new Dictionary<string, object> { { "quickChat", true } }, false);
+                Setting(new Dictionary<string, object> { { "quickChat", true } }, true);
                 return;
             }
             // Google's Gemini is not allowed yet: the bot asks on its own card, and only the owner's click on it allows it.
@@ -764,7 +767,7 @@ namespace MiniBot
                 {
                     asking = false;
                     chatText = "";
-                    Later(delegate { Setting(new Dictionary<string, object> { { "quickChat", true } }, false); });
+                    Later(delegate { Setting(new Dictionary<string, object> { { "quickChat", true } }, true); });
                 }
                 else if (sawCard && !cardUp)
                 {
@@ -842,7 +845,7 @@ namespace MiniBot
                 Present();
                 return;
             }
-            if (Json.Bool(Json.Obj(state, "voice"), "live")) { found.Dispose(); Say(NoVoiceLive, true); Present(); return; }
+            if (TalkHasTheMicrophone()) { found.Dispose(); Say(NoVoiceLive, true); Present(); return; }
             var mic = Json.Obj(Json.Obj(state, "permissions"), "microphone");
             if (Json.Bool(mic, "active")) { found.Dispose(); Say("The microphone is in use right now. Try again in a moment.", true); Present(); return; }
             if (Json.Bool(Json.Obj(state, "voiceId"), "enrolled"))
@@ -865,6 +868,19 @@ namespace MiniBot
             Present();
         }
 
+        bool TalkHasTheMicrophone()
+        {
+            bool busy = false;
+            if (TalkLiveBusy != null) { try { busy = TalkLiveBusy(); } catch (Exception) { } }
+            return busy || Json.Bool(Json.Obj(state, "voice"), "live");
+        }
+
+        /// <summary>Talk live is about to take the microphone: whatever this page was doing with it ends now, and nothing it heard is kept.</summary>
+        public void EndForTalkLive()
+        {
+            Abort("Learning your voice stopped because Talk live took the microphone, so nothing was kept. Switch Talk live off, then try again.", true);
+        }
+
         void BeginReady()
         {
             phase = Phase.Ready;
@@ -885,7 +901,13 @@ namespace MiniBot
         {
             if (phase != Phase.Ready) return;
             var heardNow = Json.Obj(Json.Obj(state, "permissions"), "microphone");
-            if (Json.Bool(heardNow, "active") || Json.Bool(Json.Obj(state, "voice"), "live"))
+            if (TalkHasTheMicrophone())
+            {
+                Say(NoVoiceLive, true);
+                Present();
+                return;
+            }
+            if (Json.Bool(heardNow, "active"))
             {
                 Say("The microphone is in use right now. Try again in a moment.", true);
                 Present();

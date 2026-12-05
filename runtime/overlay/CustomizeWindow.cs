@@ -620,6 +620,19 @@ namespace MiniBot
             voicePage.MicrophoneDeclined();
         }
 
+        /// <summary>Talk live is about to take the microphone: a recording on the Voice page ends first, and nothing it heard is kept.</summary>
+        public void EndRecordingForTalkLive()
+        {
+            voicePage.EndForTalkLive();
+        }
+
+        /// <summary>Whether Talk live has the microphone (set by the bot); the Voice page does not record while it does.</summary>
+        public Func<bool> TalkLiveBusy
+        {
+            get { return voicePage.TalkLiveBusy; }
+            set { voicePage.TalkLiveBusy = value; }
+        }
+
         /// <summary>Told true while the Voice page may be using the microphone, then false (so the name listener keeps off it).</summary>
         public Action<bool> LearningVoice
         {

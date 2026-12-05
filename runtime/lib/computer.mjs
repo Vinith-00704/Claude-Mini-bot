@@ -90,9 +90,14 @@ const forbiddenKeys = (keys, reserved) => {
   if (keys.includes('Win')) return 'Windows-key shortcuts act on Windows itself, not on the app'
   if (keys.startsWith('Ctrl+Alt+')) return 'Ctrl+Alt shortcuts belong to other programs (the bot\'s own stop and hide keys among them)'
   if (['Alt+Tab', 'Alt+Esc', 'Ctrl+Esc', 'Ctrl+Shift+Esc', 'Alt+Shift+Tab'].includes(keys)) return 'it switches programs or opens system screens; use the focus action to switch apps'
-  if (reserved.includes(keys)) return 'it is one of the bot\'s own shortcuts'
+  // A key the bot answers to (its own hide, talk, look, summarize, terminal and Talk live keys, and the stop key), however it is spelled.
+  const same = key => (parseKeys(key) ?? String(key)).toLowerCase()
+  if (reserved.some(key => same(key) === same(keys))) return 'it is one of the bot\'s own shortcuts'
   return null
 }
+
+/** Every shortcut the bot answers to: Windows fires them for keys that are sent too, so a step may never press one. */
+const botKeys = config => [config.computer.stopKey, ...Object.values(config.hotkey)].filter(key => typeof key === 'string' && key.trim() !== '' && key !== 'off')
 
 /** A run of digits shaped like a card number (13 to 19 digits that pass the Luhn check). */
 const looksLikeCard = text => {
@@ -471,7 +476,7 @@ export class Computer {
     if (step.action === 'type' && probe.element?.isPassword) return 'that is a password field. Ask the person to type it themselves'
     if (step.action === 'type' && looksLikeCard(step.text)) return 'that looks like a card number. Ask the person to type it themselves'
     if (step.action === 'keys') {
-      const bad = forbiddenKeys(step.keys, [this.#config().computer.stopKey, this.#config().hotkey.toggle])
+      const bad = forbiddenKeys(step.keys, botKeys(this.#config()))
       if (bad) return `${step.keys} is not sent: ${bad}`
     }
     return null

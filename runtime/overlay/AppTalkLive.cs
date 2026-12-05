@@ -122,8 +122,10 @@ namespace MiniBot
 
         void StartTalk()
         {
-            // Talk live takes the microphone: a dictation going on ends first, quietly, with nothing kept.
+            // Talk live takes the microphone: a dictation going on ends first, quietly, with nothing kept, and so does a recording on the
+            // Voice page (its capture ends now, before the talk opens: a stop said to the runtime later would end the talk too).
             EndDictationForTalk();
+            if (settings != null && !settings.IsDisposed) settings.EndRecordingForTalkLive();
             conversation = false;
             liveYou = liveGemini = liveShown = "";
             liveFresh = true;

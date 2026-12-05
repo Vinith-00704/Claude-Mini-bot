@@ -1,5 +1,6 @@
 // Focus mode: for a while, the bot keeps quiet about what can wait. It holds a short, explicit list of things back (see HELD),
-// counts them, and when focus ends says how many there were. It never holds anything that asks the person to decide something:
+// counts them, and when focus ends says how many there were and of what kind. A reminder or a to-do that falls due while focus is
+// on is never used up: it stays due and is said once focus is over (the runtime leaves it in its store; see runtime.mjs fireRoutines). It never holds anything that asks the person to decide something:
 // a card or notice is held only if its kind is named in HELD, so a kind added later is shown, never hidden by mistake.
 //
 // Focus lives in memory only. It never survives a restart: a PC that comes back after a crash or a shutdown starts with focus off.
@@ -31,6 +32,8 @@ export class Focus {
   #on = false
   #until = null
   #count = 0
+  #counts = {}
+  #keys = new Set()
   #events = []
 
   /**
@@ -100,10 +103,12 @@ export class Focus {
   }
 
   #finish() {
-    const released = { count: this.#count, events: this.#events }
+    const released = { count: this.#count, counts: this.#counts, events: this.#events }
     this.#on = false
     this.#until = null
     this.#count = 0
+    this.#counts = {}
+    this.#keys = new Set()
     this.#events = []
     try {
       this.#onEnd(released)
@@ -117,11 +122,18 @@ export class Focus {
 
   /**
    * Keeps a thing back: true when it was held (and counted), false when it is to be shown as usual. `count` is how many things it
-   * stands for; `event` is the meeting of a heads-up, kept to be shown if it is still ahead when focus ends.
+   * stands for; `event` is the meeting of a heads-up, kept to be shown if it is still ahead when focus ends. `key` names a thing
+   * that stays where it is and is asked about again on every tick (a reminder or a to-do that is due): it is counted once.
    */
-  hold(kind, { count = 1, event } = {}) {
+  hold(kind, { count = 1, event, key } = {}) {
     if (!this.holds(kind)) return false
+    if (key !== undefined) {
+      const mark = `${kind}:${key}`
+      if (this.#keys.has(mark)) return true
+      this.#keys.add(mark)
+    }
     this.#count += count
+    this.#counts[kind] = (this.#counts[kind] ?? 0) + count
     if (event && this.#events.length < MAX_HELD_EVENTS) this.#events.push(event)
     return true
   }

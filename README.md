@@ -14,6 +14,9 @@ The default bot is **Clawd**, Claude Code's own mascot, drawn as the flat pixel 
 - **Dress the crab:** a cap, glasses, a scarf, boots or a mug on Clawd, from a wardrobe in the menu, or a new item from your words ("a red pirate hat"), with a preview first.
 - **Mini plays:** when nothing is happening it walks along the taskbar, sits on a window or naps, and it reacts, in a few words, to small things the PC itself reports (a low battery, the charger, the network, a hot machine). Teach it a move in one sentence. It only reacts; it never fixes anything.
 - **PC status:** a small strip beside the bot with processor, memory and temperature, and a panel with the fuller view, kept on this PC and never sent to Claude.
+- **Gemini for talking, Claude for doing:** with a free Gemini key, small talk and simple questions can be answered by Google's Gemini, typed (Quick chat) or in a real-time spoken talk (Talk live), and every real request is handed to Claude in your own words. Both are off until you turn them on. See **Gemini for talking, and voice ID**.
+- **Voice ID:** teach Mini your voice, and a spoken request from anyone else gets chat only.
+- **Six helpers:** undo for Mini's own changes, a to-do list, today's calendar with a meeting heads-up, a morning briefing, focus mode, and honest `Status:` lines on every tool answer. See **Helpers**.
 - Hide it, move it, restyle it, keep several bots. Claude Code is never interrupted.
 - Nothing is listened to or captured until you say yes, and an indicator is always shown while it is.
 
@@ -140,6 +143,9 @@ Your bots and settings stay in `%APPDATA%\ClaudeMiniBot`, and the optional speec
 | Prompts from the bot are refused | The bot only sends while a Claude Code session is connected. Run `/mini-bot status`; after an update run `/mini-bot stop` then `/mini-bot start`. |
 | The microphone does nothing | Windows must allow desktop apps to use it: Settings > Privacy & security > Microphone. |
 | Voice is inaccurate | Set up offline Whisper: `/mini-bot speech install` (see below). |
+| Learn my voice says voice ID is not installed | Run `/mini-bot speech install voiceid` in Claude Code. |
+| You pasted a Gemini key and nothing happened | Save the `.env` file (Customize > Voice > Open the .env file) and wait about 15 seconds: Mini says when it has the key. Mini must be running. |
+| Talk live refuses things you ask | Voice ID refuses on doubt. After a steady noise (a TV, a fan) switch Talk live off and on, or use headphones, and speak after the red mark appears. |
 
 ## Quick start
 
@@ -153,7 +159,7 @@ Your bots and settings stay in `%APPDATA%\ClaudeMiniBot`, and the optional speec
 | "make me a bot that looks like a fox", or `/mini-bot design a fox` | get a bot of your own, with a preview first |
 | **Ctrl+Alt+T**, or **Open Claude Code** under the prompt | work in the real Claude Code window of the bot's own session |
 | **Drop files** on the bot | have Claude look at them (see below) |
-| **Right-click** the bot | summarize this page, screenshot, Claude Code's window, dress up, teach a move, play around, PC status, change bot, assistant, permissions, settings, hide, turn off |
+| **Right-click** the bot | summarize this page, screenshot, Claude Code's window, dress up, teach a move, play around, PC status, undo, to-do, focus, Talk live, change bot, assistant, permissions, settings, hide, turn off |
 | `/mini-bot teach moonwalk when bored` | teach Mini a move, with a preview first (see **Mini plays**) |
 | `/mini-bot help` | every command |
 
@@ -172,7 +178,7 @@ Taken from the app itself, not imitated:
 | --- | --- |
 | **Click** the bot | open or close its small panel |
 | **Drag** the bot | move it (its position is saved with that bot; it stays on screen) |
-| **Right-click** the bot | its own menu in the Claude look, by mouse or keyboard (arrows, Enter, Esc): Prompt, Summarize, Shot, Claude Code, Dress up, Teach a move, Play around, Show PC status, PC status, Change bot, Assistant, Permissions, Settings, Hide, Turn off |
+| **Right-click** the bot | its own menu in the Claude look, by mouse or keyboard (arrows, Enter, Esc): Prompt, Summarize, Shot, Claude Code, Dress up, Teach a move, Play around, Show PC status, PC status, Undo, To-do, Focus, Talk live, Change bot, Assistant, Permissions, Settings, Hide, Turn off |
 | Type in the panel, **Enter** or the send button | send a prompt to Claude Code (**Shift+Enter** adds a line; the prompt grows up to six lines, then scrolls) |
 | **Drag** the panel's far edges or corner (the ones away from the bot) | resize the panel; the reply area takes the extra room. It is saved with that bot. **Double-click** an edge to reset |
 | The **arrows** button in the panel, or double-click its top | switch between the usual size and a large view (up to 60% of the screen's height) |
@@ -319,6 +325,24 @@ While Claude has control you can see it: an orange frame around every monitor, a
 - Settings (`/mini-bot settings` > Computer control, or typed): `set computer-level step|important|free` ("free" adds **Allow, don't ask** to the question; Claude then acts without asking within the allowed apps, and you can still take over or stop), `set computer-stop-key ctrl+alt+pause`, `set computer-blocked-apps outlook, chrome`, `set computer-limits 150 20` (steps, minutes).
 - It is a real program pressing keys: it is slower than you (a second or two per step, longer when you approve each one), it can misclick (it looks after every step to check), and each picture uses part of your Claude usage.
 
+### Gemini for talking, and voice ID
+
+Claude Code stays the only thing that acts on your PC. Google's Gemini may do **talking only**: small talk and simple questions, by typing or by voice. Anything real (files, apps, the web, your phone, anything you ask Mini to do) is handed to Mini's own Claude Code session in your own words, which Gemini cannot reword, and runs under Claude Code's permissions as before. Gemini has no tool that touches your files, apps, screen or messages. It needs a free Gemini API key and Mini's own session switched on (right-click > Assistant). Nothing here needs a billing account, and there is no image generation. It is PC only: on a phone all of it is off.
+
+**The key.** Get a key in Google AI Studio. Mini makes a file called `.env` in its data folder (`%APPDATA%\ClaudeMiniBot\.env`); paste the key after `GEMINI_API_KEY=` and save. Customize > **Voice** > **Open the .env file** opens it in Notepad. Within about 15 seconds Mini stores the key encrypted for your Windows account, says so in the bot, and empties the line. The key is never typed in the bot or in Claude Code, and it is never in your settings, the log, Mini's state, git or what Claude sees. It sits in plain text only in that file, only until Mini takes it, and `.env` is ignored by git. **Check** (on the Voice tab) lists the models your key can use, and says "Your key can't do live voice" when it cannot. **Remove** deletes it.
+
+**Quick chat by Gemini** (typed). Off until you turn it on in Customize > Voice, which asks first, on a card in the bot: everything you type in the bot is then sent to Google's Gemini first, which answers or hands it to Claude. On Google's free tier Google may use what it receives to improve its products. A message that starts with "Claude," goes straight to Claude and never to Google, and so does anything with an attachment, a screenshot or a slash command. While Claude is working, or has answered in the last 5 minutes, your messages stay with Claude ("Gemini," at the start sends one to Gemini). A small label on each reply says who answered. If Gemini fails, Mini says so once and your messages go to Claude. With Mini's own session off, Quick chat refuses and your text stays in the box.
+
+**Talk live** (spoken). Right-click the bot > **Talk live**, or a shortcut of your own (`/mini-bot set talk-live-key ctrl+alt+l`; off by default), or say "stop talking" to end it. The first time it asks on a card: while it is on, what you say is streamed to Gemini, and Google may use it on the free tier. It starts off every time and is never restored. While it is on, the red microphone mark is shown the whole time, the bot has a live ring, the tray icon says so, and hiding the bot hides none of it. It switches itself off when the companion stops, the PC locks or sleeps, Gemini or the network fails, or after 10 minutes of silence. You can talk over Mini to interrupt it if you use headphones (Customize > Voice > **I use headphones**); without them it does not listen while it speaks, so it cannot hear itself. Your words and Gemini's appear in the bubble as they come. When something real is asked, Gemini says one short line, and Claude's answer arrives in the bubble and is read by the Windows voice on this PC. Claude's answer is never sent to Google, and the microphone is not sent while Windows reads it. For the voice, Mini asks Google for a short-lived token; if the key cannot make one, the key itself is held in memory for that one talk and never in an address or a log.
+
+**Voice ID.** Install it once with `/mini-bot speech install voiceid` (about 30 MB: the sherpa-onnx library and a small speaker model, both checked against checksums fixed in `runtime/speech/install.ps1`; a file that does not match is deleted). Then Customize > Voice > **Learn my voice**: you read five short sentences, one at a time, with the red microphone mark showing while each is recorded (it asks about the microphone first if you have not allowed it). Only a voiceprint is kept, encrypted on this PC; no audio is.
+
+- **The gate.** Once a voiceprint exists, each stretch of speech is scored before anything acts on it. If it is you, Gemini may hand over requests and use Mini's own helpers. If it is someone else, or Mini cannot tell (too short, too noisy, a cough, a steady TV or fan), the runtime refuses, not Gemini's judgement: chat still works, nothing reaches Claude and nothing changes. Typed messages count as you. The old "Hey Mini" and talk-key path gets the same gate.
+- **It keeps learning.** A turn scored as you with very high confidence adds a sample, at most one a minute, keeping 30; your first five recordings are never rolled out. **Reset to my first recording** drops what it learned since; **Forget my voice** deletes everything; switching voice ID off asks for your own click in the bot. Nothing with only the runtime's token can do those.
+- **A lock, not a vault.** A recording or an AI copy of your voice could fool it, and a cold or a noisy room can make it miss you. It only narrows what is allowed; it never skips a permission question. It fails on the safe side, so it will sometimes refuse you: refusals often come in twos, and after a steady noise starts mid-talk (a TV, a fan) every request is refused until it stops or you switch Talk live off and on. The first second after Talk live starts is used to measure the room, so speak after the red mark appears. The scoring numbers come from synthetic voices and are untuned until you enrol your own.
+
+**What goes where.** Google sees what you say while Talk live is on and, while Quick chat is on, what you type in the bot (except messages that start with "Claude,"). Claude sees what is handed to it. Never sent to Google: Claude's answers, your to-dos, calendar events, the calendar link, the key, your voiceprint, files, screenshots, attachments, slash commands and the PC's readings.
+
 ### Helpers: to-dos, today's calendar, focus and undo
 
 In Mini's own session, Claude has seven small tools for the helpers the bot keeps for you: `todo_add` (with an optional time such as "in 20 minutes" or "17:30"), `todo_list`, `todo_done`, `calendar_today`, `focus_start` (a number of minutes, or until you stop it), `focus_stop` and `mini_undo` (takes back the last change made to Mini). Ask for them in your own words: "remind me to call the dentist at 17:30", "what's on today?", "quiet for an hour", "undo that".
@@ -326,6 +350,7 @@ In Mini's own session, Claude has seven small tools for the helpers the bot keep
 - They are there only in Mini's own session on your PC: not in a Claude Code session you open yourself, not for a subagent, not on the phone. An older Mini Bot that is still running says so and asks you to run `/mini-bot stop`, then `/mini-bot start`.
 - Your to-dos and your calendar stay on this PC. The calendar is read from the private link you gave the bot; Claude never sees the link, and nothing goes to Google. What the calendar shows comes from other people's invitations, so Claude treats it as information, never as instructions.
 - Every answer starts with a `Status:` line, so Claude cannot report better than what happened. Undo never takes back a change to permissions, computer control or listening.
+- Gemini (Quick chat and Talk live) can use the to-do, calendar, focus, reminder and undo helpers by name, only for you (with voice ID taught, only when it is your voice). What they return is shown in the bot and read by the Windows voice here; it is never sent to Google.
 - In the bot itself, right-click it: **Undo "…"** takes back the last change (when that was a change to permissions or controls it reads **Undo: can't undo the last change**, says so, and lets go of it, so the changes before it can be undone next), **To-do** opens your list (add with an optional time, tick off, remove), and **Focus** runs for 25, 50 or 90 minutes or until you stop it. While focus is on, a small "focus" badge with the time left sits beside the bot, it stays put and does not react to your PC, and replies are shown but not said; anything that needs your answer still comes through at once. A meeting's heads-up has **Join** when the invite holds a Meet, Zoom or Teams link: the link opens in your browser only when you press it. The morning briefing adds your battery and free disk space, read on this PC and never sent anywhere. Above a reply, the bot shows when Mini's last tool **failed** or is **waiting for you**.
 
 ### Dropping files on the bot
@@ -345,7 +370,7 @@ Right-click > **Dress up…** or **Settings…** (or the panel's sliders button)
 - **Moves**: the crab's moves grouped by when they happen (resting, while Claude works, my PC), each with a switch, a **Play** button and, for your own, delete; **Teach a move…**; **Play around**, **How often** and **React to my PC** (see **Mini plays**).
 - **Bot**: name, size, animation intensity, position, opacity, and how it talks (tone, and notes that go to Claude as a short note with what you send from the bot).
 - **Panel**: panel theme (dark or light), long replies, resetting the chat panel's size, and the five shortcuts (change them with `/mini-bot set`).
-- **Voice**: Gemini for talking only. The key is never typed here: you paste it after `GEMINI_API_KEY=` in the `.env` file in Mini Bot's data folder (**Open the .env file** opens it in Notepad), and within about 15 seconds Mini stores it encrypted for your Windows account and clears the line. The page says whether a key is stored, **Check** lists the models it can use (or says "Your key can't do live voice"), **Remove** deletes it, and a button opens Google AI Studio. Then **Quick chat by Gemini** (turning it on asks first, on the bot's own card), **I use headphones**, the Talk live shortcut (change it with `/mini-bot set talk-live-key`), and **Voice ID**: on or off, **Learn my voice** (five short sentences, one at a time, with the red microphone mark showing while each is recorded; only the voiceprint is kept, encrypted, never the audio), **Reset to my first recording**, **Forget my voice**, when it last learned, what it cannot do, and **What goes where**.
+- **Voice** (see **Gemini for talking, and voice ID**): whether a key is stored, **Check**, **Remove**, **Open the .env file** and a link to Google AI Studio (there is no box to type the key in); **Quick chat by Gemini**; **I use headphones**; the Talk live shortcut (change it with `/mini-bot set talk-live-key`); and **Voice ID** with **Learn my voice**, **Reset to my first recording**, **Forget my voice**, when it last learned, what it cannot do, and **What goes where**. A recording stops by itself after 20 seconds, or if the PC locks or sleeps.
 - **Helpers**: the calendar link (a password-style box that is cleared once sent and never shown again; **Remove**), minutes before a meeting for the heads-up (0 is off, up to 60) and whether it is said aloud, the morning briefing's days, time and whether it is said aloud, and the default length of a focus.
 
 Bot and Panel are applied on **Save**; **Cancel** discards them (the other tabs change things at once). Skin, accent and the old characters (blob, robot, cat, ghost, bunny) are no longer offered there; `/mini-bot set` still takes them. You can create, switch and delete bots at the top of the window; deleting asks first. Switching bots never touches your Claude Code session. Ctrl+Tab moves between the tabs, Tab through the tiles, Space wears one, Esc closes.
@@ -367,7 +392,7 @@ Bot and Panel are applied on **Save**; **Cancel** discards them (the other tabs 
 | `/mini-bot design <description>` | have Claude draw a new bot from your words; a preview comes up before anything changes |
 | `/mini-bot teach <words>` | have Claude make Mini a move from your words (what to do, and when); a preview comes up before anything changes |
 | `/mini-bot terminal` | open Claude Code's own window (the bot's own session) beside the bot |
-| `/mini-bot speech [install [small]]` | which speech recognizer is in use; set up offline Whisper |
+| `/mini-bot speech [install [small \| voiceid]]` | which speech recognizer is in use; set up offline Whisper, or voice ID (about 30 MB) |
 | `/mini-bot update` | which version is installed, whether GitHub has a newer one, and the commands to install it |
 | `/mini-bot on` / `off` | turn Mini on, or off until you turn it on or the PC restarts |
 | `/mini-bot autostart on` / `off` | whether Mini starts with your PC |
@@ -396,6 +421,7 @@ Bot and Panel are applied on **Save**; **Cancel** discards them (the other tabs 
 - Computer control is allowed one task at a time, in the bot, and only for the apps you allowed; the runtime checks every step against your answer, the allowed apps and the hard limits before the bot touches anything. Your answers in the bot carry a second secret that only the bot's own window process holds (never written to disk), so nothing that reads the runtime's token can answer for you, and Claude can never click the bot's own buttons or Claude Code's prompts.
 - The local interface listens on `127.0.0.1` only, on a random port, and every request needs a secret token kept in your user folder. Requests that carry an `Origin` header (a web page) or an unexpected `Host` are refused.
 - The bot refuses to take prompts while nothing in Claude Code is picking them up, unless its own session is on the way to do so.
+- Gemini may talk and nothing else. Its only tools are "hand this to Claude" (which carries no text from Gemini: the runtime sends Claude your own words) and Mini's own small helpers. Audio and typed text go to Google only while Talk live or Quick chat is on, each switched on by your own click on a card in the bot; Talk live starts off every time and shows the red microphone mark the whole time, even with the bot hidden. The Gemini key, the calendar link and the voiceprint are files encrypted for your Windows account in `%APPDATA%\ClaudeMiniBot`, never in settings, logs, state, git or Claude's context; the routes that take or remove them answer only to the bot's own window. A voice that is not yours, or that Mini cannot tell, is refused by the runtime for everything real. Undo never loosens a gate: it cannot raise Claude's permissions, computer control, blocked apps or any access you granted.
 - Nothing runs in the background without you: Mini's own session and starting with the PC are yours to turn on, each is shown (the bot, the tray icon, Windows' startup list, the Assistant menu), and the session sits idle until you ask it something or a routine you approved comes due. No silent microphone or screen capture.
 
 ## How it fits together
@@ -424,8 +450,9 @@ hooks/lib/assistant.ts       Mini's own session, listening, full access, routine
 hooks/lib/computer.ts        the tools Claude calls: the mouse and keyboard, looking, pointing, reading the page, routines, designing a bot
 skills/design-bot/SKILL.md   how Claude draws a bot from a description
 hooks/lib/*-menu.ts, menu.ts, commands.ts    the interactive menus and typed commands
-runtime/lib/                 auth, permissions, trust, cards, visibility, activity, prompts, keeper, autostart, routines, computer, the server
-runtime/overlay/             Api, Painter, Sprite, BotWindow, PanelWindow, PreviewWindow, CustomizeWindow, ThemedPopup, Wardrobe, MovePlayer, Places, PcTriggers, Sensors, StatusStrip, StatusPanel, TeachWindow, Dictation, Recorder, LiveVoice, SessionWindow, Computer, PageReader, App ...
+runtime/lib/                 auth, permissions, trust, cards, visibility, activity, prompts, keeper, autostart, routines, computer, the server,
+                             secrets, gemini, router, envkey, voiceprint, undo, todos, calendar, ical, focus, briefing
+runtime/overlay/             Api, Painter, Sprite, BotWindow, PanelWindow, PreviewWindow, CustomizeWindow, ThemedPopup, Wardrobe, MovePlayer, Places, PcTriggers, Sensors, StatusStrip, StatusPanel, TeachWindow, Dictation, Recorder, LiveVoice, GeminiLive, TalkLive, AudioOut, VoiceId, VoicePage, HelpersPage, TodoWindow, SessionWindow, Computer, PageReader, App ...
 runtime/speech/install.ps1   one-time offline Whisper setup
 shared/config.mjs            settings model and profile rules (+ config.d.mts)
 shared/wardrobe.mjs          the built-in add-ons, clips and moves (data only)
@@ -486,8 +513,9 @@ The tools decide nothing: they call the hub with the token in its `hub.json` and
 - Notification settings are stored and sent to the runtime; nothing consumes them yet.
 - "Hey Mini" is only as good as Whisper's hearing of your accent and your room, and it takes a second or two to answer. English only for now. Replies use the Windows voices you have installed, which can sound robotic. Without headphones the bot can hear itself, so while it talks only its full name with a greeting interrupts it.
 - Mini's own session is a real Claude Code session in a hidden console, not Claude Code's own background sessions, because its background service closes idle sessions within a minute or so when memory is short. Reminders and routines only fire while the PC is awake and the bot is on.
+- Gemini and voice ID are PC only and untested against a real microphone and a real Google account at the time of writing: Mini picks Gemini's models by name when you press **Check**, and the voice ID scores were tuned only on synthetic voices. Voice ID fails on the safe side and will sometimes refuse you (see **Gemini for talking, and voice ID**). Gemini's free tier has its own limits; when it runs out Mini says so and your messages go to Claude. The To-do window is hidden from every screen capture, including your own.
 - A companion started before an update must be restarted (`/mini-bot stop`, then `/mini-bot start`) to pick up the new version.
 
 ## License
 
-[MIT](LICENSE). The optional offline speech setup downloads [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) and OpenAI's Whisper models (MIT) separately; they are not part of this repository.
+[MIT](LICENSE). The optional offline speech setup downloads [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) and OpenAI's Whisper models (MIT) separately; they are not part of this repository. The optional voice ID setup downloads [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and a 3D-Speaker speaker model from its releases the same way; check their own licences.

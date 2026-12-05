@@ -178,11 +178,20 @@ export class Routines {
     return this.add({ ...keep, kind: 'say', text: words, when: valid })
   }
 
-  /** Takes out what has come due: each one-time thing goes, each repeating one moves on to its next time. */
-  due() {
+  /** The routines of one kind that have come due and are still in the list (nothing is changed): what focus mode is holding back. */
+  waiting(kind) {
+    const now = this.#now()
+    return this.#items.filter(r => r.kind === kind && r.nextAt <= now).map(r => ({ id: r.id, kind: r.kind }))
+  }
+
+  /**
+   * Takes out what has come due: each one-time thing goes, each repeating one moves on to its next time. `hold(item)` true leaves
+   * that one exactly where it is (still due, not moved on), so it comes out of a later call.
+   */
+  due({ hold = () => false } = {}) {
     const now = this.#now()
     const fired = []
-    for (const item of this.#items) if (item.nextAt <= now) fired.push(item)
+    for (const item of this.#items) if (item.nextAt <= now && !hold(item)) fired.push(item)
     if (fired.length === 0) return []
     for (const item of fired) item.nextAt = nextAfter(item.when, now)
     this.#items = this.#items.filter(r => r.nextAt !== null)

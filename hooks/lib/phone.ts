@@ -10,6 +10,7 @@
 
 import { TOOL_PREFIX, type ToolAnswer } from './computer'
 import { connect, request } from './client'
+import { withStatus } from './outcome'
 import type { Engine } from './types'
 
 export type PhoneTool = 'phone_status' | 'phone_read'
@@ -72,7 +73,8 @@ const HANDS_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}$/
 
 type Hands = { url: string; token: string }
 
-const text = (t: string): ToolAnswer => ({ result: [{ type: 'text', text: t }] })
+// Every answer starts with how it went (see outcome.ts): what the app gave is done, what the app refused is refused, no answer is failed.
+const failed = (t: string): ToolAnswer => withStatus('failed', t)
 
 /** Where the app's hands are, from the runtime; null when the runtime or an older runtime without the route does not say. */
 async function findHands($: Engine): Promise<Hands | null> {
@@ -158,41 +160,41 @@ async function askHands($: Engine, hands: Hands, method: 'GET' | 'POST', path: s
   }
 }
 
-/** What a finished call says, as text for Claude: the answer, or the app's own refusal. Null if it is neither. */
-function said(result: unknown, tool: PhoneTool): string | null {
+/** What a finished call says, as an answer for Claude: what the app gave (done), or its own refusal (refused). Null if it is neither. */
+function said(result: unknown, tool: PhoneTool): ToolAnswer | null {
   if (typeof result !== 'object' || result === null) return null
   const r = result as Record<string, unknown>
   if (r.ok === true && typeof r.text === 'string') {
     // A read is other people's words: it always ends by saying so. What it holds could say the footer is there already, so it is never skipped.
-    return tool === 'phone_read' ? `${r.text}\n\n${UNTRUSTED_READ}` : r.text
+    return withStatus('done', tool === 'phone_read' ? `${r.text}\n\n${UNTRUSTED_READ}` : r.text)
   }
-  if (r.ok === false && typeof r.error === 'string') return r.error
+  if (r.ok === false && typeof r.error === 'string') return withStatus('refused', r.error)
   return null
 }
 
 /** Serves phone_status and phone_read by asking the Mini app, and waits for the owner's answer if the app asks them. */
 export async function servePhone($: Engine, tool: PhoneTool, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
   const hands = await findHands($)
-  if (!hands) return text(NOT_ANSWERING)
+  if (!hands) return failed(NOT_ANSWERING)
 
   const { tool: _tool, tool_use_id: _id, agentId: _agent, consent: _consent, requestMeta: _meta, ...args } = input
   const first = await askHands($, hands, 'POST', '/v1/tools/call', { tool, args })
-  if (first === 'unproven') return text(UNPROVEN)
-  if (!first) return text(NOT_ANSWERING)
-  if (first.status === 200) return text(said(first.data, tool) ?? NOT_ANSWERING)
+  if (first === 'unproven') return failed(UNPROVEN)
+  if (!first) return failed(NOT_ANSWERING)
+  if (first.status === 200) return said(first.data, tool) ?? failed(NOT_ANSWERING)
   const { ticket, until } = first.data
-  if (first.status !== 202 || typeof ticket !== 'string' || typeof until !== 'number') return text(NOT_ANSWERING)
+  if (first.status !== 202 || typeof ticket !== 'string' || typeof until !== 'number') return failed(NOT_ANSWERING)
 
   // The owner is asked on the phone: wait for the tap, no longer than the app itself does.
   const deadline = until + GRACE_MS
   for (;;) {
-    if (signal.aborted || (await $.clock.now()) > deadline) return text(NOT_ANSWERED)
+    if (signal.aborted || (await $.clock.now()) > deadline) return failed(NOT_ANSWERED)
     const polled = await askHands($, hands, 'GET', `/v1/tools/ticket?id=${encodeURIComponent(ticket)}&wait=${POLL_MS}`)
-    if (polled === 'unproven') return text(UNPROVEN)
-    if (!polled) return text(NOT_ANSWERING)
-    if (polled.status === 404) return text(NOT_ANSWERED)
-    if (polled.status !== 200) return text(NOT_ANSWERING)
-    if (polled.data.done === true) return text(said(polled.data.result, tool) ?? NOT_ANSWERING)
+    if (polled === 'unproven') return failed(UNPROVEN)
+    if (!polled) return failed(NOT_ANSWERING)
+    if (polled.status === 404) return failed(NOT_ANSWERED)
+    if (polled.status !== 200) return failed(NOT_ANSWERING)
+    if (polled.data.done === true) return said(polled.data.result, tool) ?? failed(NOT_ANSWERING)
     await $.clock.sleep(GAP_MS)
   }
 }

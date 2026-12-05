@@ -92,25 +92,27 @@ export class Undo {
 // ---- which settings may be undone ----
 
 // The settings that can be given back. Everything else is either a gate or not undone.
-const PLAIN_SETTINGS = ['display', 'sound', 'status', 'startup', 'live', 'notifications']
+const PLAIN_SETTINGS = ['display', 'sound', 'status', 'live', 'notifications']
 const HARMLESS_VOICE = ['headsUpMinutes', 'headsUpSay', 'briefing', 'briefingSay', 'focusMinutes']
 const SETTING_WORDS = {
   display: 'the display',
   sound: 'sound',
   status: 'the PC status',
-  startup: 'startup',
   live: 'live talking',
   notifications: 'notifications',
 }
 const VOICE_WORDS = { headsUpMinutes: 'the heads-up', headsUpSay: 'the heads-up', briefing: 'the briefing', briefingSay: 'the briefing', focusMinutes: 'the focus length' }
 /**
- * Whether a settings patch touches what Mini or Claude is allowed to do, or a safety switch: the session's permissions, computer
- * control, the shortcuts, Quick chat, voice ID, checking what was heard before it is sent (live.review) and the notice when access
- * changes (notifications.onAccessChange).
+ * Whether a settings patch touches what Mini or Claude is allowed to do, what the microphone may hear or what leaves the PC, or a
+ * safety switch: the session's permissions, computer control, the shortcuts, startup (what starts the companion, and when it stops),
+ * Quick chat, "I use headphones", voice ID, what makes the bot listen or talk (live.followUp, live.review, live.speak) and the notices
+ * about access (notifications.enabled, notifications.onAccessChange). Only the voice's name and speed in `live` are left to undo.
  */
 const touchesAGate = patch =>
-  'hotkey' in patch || 'computer' in patch || 'permissions' in rec(patch.assistant) || 'session' in rec(patch.assistant) || 'quickChat' in rec(patch.voice) || 'voiceId' in rec(patch.voice) ||
-  'review' in rec(patch.live) || 'onAccessChange' in rec(patch.notifications)
+  'hotkey' in patch || 'computer' in patch || 'startup' in patch || 'permissions' in rec(patch.assistant) || 'session' in rec(patch.assistant) ||
+  'quickChat' in rec(patch.voice) || 'headphones' in rec(patch.voice) || 'voiceId' in rec(patch.voice) ||
+  'followUp' in rec(patch.live) || 'review' in rec(patch.live) || 'speak' in rec(patch.live) ||
+  'enabled' in rec(patch.notifications) || 'onAccessChange' in rec(patch.notifications)
 
 /** The part of a settings patch that undo can give back. */
 const harmlessPart = patch => {

@@ -225,14 +225,18 @@ export class Todos {
   /**
    * The open items whose time has come round, each handed over once only: this remembers (in the file) that it did. One whose time
    * went by more than 15 minutes ago is never handed over, so what was missed while the PC was off stays listed and says nothing.
+   * `peek` only looks: nothing is remembered, so the same ones come again (focus mode counts them without using them up). `also`
+   * is a set of ids that focus mode held back: they are handed over whatever the time that has gone by since.
    */
-  dueSoon(now = this.#now()) {
+  dueSoon(now = this.#now(), { peek = false, also = null } = {}) {
     const hits = this.#items
-      .filter(t => t.doneAt === null && t.due !== null && !t.announced && t.due <= now && now - t.due <= GRACE_MS)
+      .filter(t => t.doneAt === null && t.due !== null && !t.announced && t.due <= now && (now - t.due <= GRACE_MS || also?.has(t.id) === true))
       .sort((a, b) => a.due - b.due)
     if (hits.length === 0) return []
-    for (const item of hits) item.announced = true
-    this.#save()
+    if (!peek) {
+      for (const item of hits) item.announced = true
+      this.#save()
+    }
     return hits.map(t => this.#view(t))
   }
 }

@@ -97,8 +97,14 @@ const LOG_KEEP = 400
 // Mini's own session starts this long after the PC does, once the rush of programs at sign-in has passed.
 const PC_START_DELAY_MS = 20 * 1000
 const ROUTINE_CHECK_MS = 15 * 1000
+// The line that says focus ended has this long on its own before a reminder or to-do held by focus is said.
+const FOCUS_END_SETTLE_MS = 5 * 1000
 // A meeting's heads-up card waits this long for an answer.
 const HEADS_UP_WAIT_MS = 10 * 60 * 1000
+// The Gemini consent card waits this long for an answer (the bot's own wait for it is two minutes).
+const TRUST_GEMINI_WAIT_MS = 2 * 60 * 1000
+// With this little time left a heads-up says "is starting now" instead of a number of minutes.
+const HEADS_UP_NOW_MS = 30 * 1000
 // Said by a routine: kept this long for the overlay to pick up.
 const ANNOUNCE_KEEP_MS = 2 * 60 * 1000
 // The file that says the person turned Mini off: a new Claude Code session leaves it off until they turn it on.
@@ -106,6 +112,12 @@ export const OFF_FLAG = 'turned-off'
 
 const fail = (status, error) => Object.assign(new Error(error), { status })
 const VOICE_ID_OFF_OWNER_ONLY = 'Only you can switch voice ID off, in the bot.'
+// Switching these on widens what leaves the PC or what the microphone may hear, so only the person's own click in the bot does it.
+// Off is open to anyone: it only narrows.
+const OWNER_ONLY_ON = [
+  ['quickChat', 'Only you can switch Quick chat on, in the bot (Customize > Voice).'],
+  ['headphones', 'Only you can switch "I use headphones" on, in the bot (Customize > Voice).'],
+]
 
 /**
  * The `about` line Claude sends with a designed move or add-on: as design_bot's (one line, cut to 160 characters), and
@@ -215,7 +227,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   })
   // A live talk the overlay has opened (a token was handed out and it has not ended). Kept in memory only.
   let liveTalk = null
-  const cards = new Cards({ now })
+  // An information card (a heads-up, the briefing) starts its time-out when it is first shown, which needs the bot on the screen.
+  const cards = new Cards({ now, shown: () => overlay.isAttached })
   // The calendar, read through the link kept in `secrets` (the one place the link lives).
   const calendar = new Calendar({ secrets, now })
   // The owner's voiceprint for voice ID, kept in `secrets` too; only counts and times are shown anywhere.
@@ -320,10 +333,14 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   // the choices as they were does not count as a revision, so the Claude Code
   // side re-sending its copy on every connect does not look like an edit.
   // Voice ID is never switched off here unless `ownerSaid` (the person's own click in the bot, see `change`): with it
-  // off, every voice may ask for anything, so a copy from Claude Code's side, an undo or any other path keeps it on.
+  // off, every voice may ask for anything, so a copy from Claude Code's side, an undo or any other path keeps it on. Quick chat
+  // and "I use headphones" are never switched on here unless `ownerSaid`, for the same reason: a copy or an undo keeps them off.
   const setConfig = (next, { ownerSaid = false } = {}) => {
     let normalized = normalizeConfig(next)
     if (config.voice.voiceId && !normalized.voice.voiceId && !ownerSaid) normalized = { ...normalized, voice: { ...normalized.voice, voiceId: true } }
+    if (!ownerSaid) {
+      for (const [key] of OWNER_ONLY_ON) if (!config.voice[key] && normalized.voice[key]) normalized = { ...normalized, voice: { ...normalized.voice, [key]: false } }
+    }
     if (sameChoices(normalized, config)) return
     const was = config.assistant
     config = { ...normalized, revision: config.revision + 1 }
@@ -356,7 +373,9 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     if (!overlay.isAttached) throw fail(409, 'the bot is not on the screen to ask you')
     if (trust.get(kind)) return
     cards.dismiss(`trust-${kind}`)
-    void cards.ask({ kind: `trust-${kind}`, text: TRUST_QUESTIONS[kind](), options: [ANSWER_YES, ANSWER_NO] }).then(choice => {
+    // The card that lets Gemini talk does not wait for ever behind other cards: the bot gives up on it after two minutes, and so does it.
+    const waitMs = kind === 'gemini' ? TRUST_GEMINI_WAIT_MS : undefined
+    void cards.ask({ kind: `trust-${kind}`, text: TRUST_QUESTIONS[kind](), options: [ANSWER_YES, ANSWER_NO], waitMs }).then(choice => {
       if (choice !== 'yes') return
       noteForUndo(cannotUndoEntry())
       trust.set(kind, true)
@@ -410,11 +429,21 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
 
   // ---- routines ----
 
+  // The ids of the to-dos focus mode held back (they are said, however late, once it is over).
+  const heldTodos = new Set()
+  // The line that says focus ended is on the screen for a moment before anything else takes its place.
+  const settlingAfterFocus = () => announcement !== null && announcement.id.startsWith('focus-end-') && now() - announcement.at < FOCUS_END_SETTLE_MS
+
   const fireRoutines = () => {
-    for (const routine of routines.due()) {
+    // A reminder or a to-do that comes due while focus holds it is not used up: it stays where it is (still due) and is said on the
+    // first tick after focus, and after the line that says focus ended has had its moment.
+    const holdSay = focus.holds('say')
+    const settling = settlingAfterFocus()
+    if (holdSay) for (const waiting of routines.waiting('say')) focus.hold('say', { key: waiting.id })
+    const reminders = []
+    for (const routine of routines.due({ hold: item => item.kind === 'say' && (holdSay || settling) })) {
       if (routine.kind === 'say') {
-        if (focus.hold('say')) continue
-        announcement = { id: routine.id + '-' + now(), text: routine.text, at: now() }
+        reminders.push(routine)
         continue
       }
       try {
@@ -426,11 +455,20 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
         announcement = { id: routine.id + '-' + now(), text: `A routine could not run: ${routine.text} (${error.message})`, at: now() }
       }
     }
-    // A to-do whose time has come is said once, in the same slot as a reminder (when both come at once, the later one shows).
-    const dueTodos = todos.dueSoon(now())
-    if (dueTodos.length > 0 && !focus.hold('todo', { count: dueTodos.length })) {
-      announcement = { id: `todo-${dueTodos[0].id}-${now()}`, text: `${dueTodos.length === 1 ? 'Time for your to-do' : 'Time for your to-dos'}: ${dueTodos.map(t => t.text).join('; ')}`, at: now() }
+    // A to-do whose time has come is said once, in the same slot as a reminder (when both come at once, one line says both).
+    const holdTodo = focus.holds('todo')
+    if (holdTodo) {
+      for (const waiting of todos.dueSoon(now(), { peek: true })) {
+        focus.hold('todo', { key: waiting.id })
+        heldTodos.add(waiting.id)
+      }
     }
+    const dueTodos = holdTodo || settling ? [] : todos.dueSoon(now(), { also: heldTodos })
+    if (!holdTodo && !settling) heldTodos.clear()
+    const lines = []
+    if (reminders.length > 0) lines.push(reminders.map(r => r.text).join('; '))
+    if (dueTodos.length > 0) lines.push(`${dueTodos.length === 1 ? 'Time for your to-do' : 'Time for your to-dos'}: ${dueTodos.map(t => t.text).join('; ')}`)
+    if (lines.length > 0) announcement = { id: `${reminders.length > 0 ? reminders[0].id : `todo-${dueTodos[0].id}`}-${now()}`, text: lines.join('\n'), at: now() }
     if (announcement && now() - announcement.at > ANNOUNCE_KEEP_MS) announcement = null
   }
 
@@ -441,7 +479,16 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
    * here: the bot opens the link only when the person presses Join, from the card's own data (`preview.joinUrl`).
    */
   const askHeadsUp = event => {
-    const minutes = Math.max(1, Math.ceil((event.start - now()) / 60000))
+    // Its words are worked out when the card is shown (and again while it stays up): how long is left, or that it is starting now.
+    const words = at => {
+      const left = event.start - at
+      const minutes = Math.max(1, Math.ceil(left / 60000))
+      return {
+        text: left <= HEADS_UP_NOW_MS ? `${event.title} is starting now` : `${event.title} starts in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`,
+        preview: { title: event.title, minutes, say: config.voice.headsUpSay, ...(event.joinUrl ? { joinUrl: event.joinUrl } : {}) },
+      }
+    }
+    const first = words(now())
     // A question has two or three answers, so a heads-up with nothing to join has OK and Dismiss.
     const options = event.joinUrl
       ? [{ id: 'join', label: 'Join', primary: true }, { id: 'dismiss', label: 'Dismiss' }]
@@ -451,10 +498,13 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
         kind: 'heads-up',
         // The runtime's own information card: it never stands in front of a question (see cards.mjs). Not a thing a request can say.
         low: true,
-        text: `${event.title} starts in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`,
+        text: first.text,
         options,
         waitMs: HEADS_UP_WAIT_MS,
-        preview: { title: event.title, minutes, say: config.voice.headsUpSay, ...(event.joinUrl ? { joinUrl: event.joinUrl } : {}) },
+        preview: first.preview,
+        // A heads-up for a meeting that has begun is dropped, never shown.
+        until: event.start,
+        render: words,
       })
     } catch {}
   }
@@ -468,12 +518,20 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     }
   }
 
+  /** "2 things were held: 1 reminder, 1 to-do": how many, and of what kind (never what they say). */
+  const heldLine = (count, counts) => {
+    const kinds = [['say', 'reminder', 'reminders'], ['todo', 'to-do', 'to-dos'], ['heads-up', 'heads-up', 'heads-ups']]
+    const parts = kinds.filter(([kind]) => counts?.[kind] > 0).map(([kind, one, many]) => `${counts[kind]} ${counts[kind] === 1 ? one : many}`)
+    return `${count === 1 ? '1 thing was held' : `${count} things were held`}${parts.length > 0 ? `: ${parts.join(', ')}` : ''}`
+  }
+
   /**
-   * Focus ended (its time ran out, or Stop): one line says how many things were held (none: nothing is said), and a heads-up whose
+   * Focus ended (its time ran out, or Stop): one line says how many things were held and of what kind (none: nothing is said), a
+   * reminder or to-do that came due meanwhile is said right after, and a heads-up whose
    * meeting is still ahead is shown now. A heads-up for a meeting that has begun is dropped; nothing else is replayed.
    */
-  const releaseFocus = ({ count, events }) => {
-    if (count > 0) announcement = { id: `focus-end-${now()}`, text: count === 1 ? '1 thing was held' : `${count} things were held`, at: now() }
+  const releaseFocus = ({ count, counts, events }) => {
+    if (count > 0) announcement = { id: `focus-end-${now()}`, text: heldLine(count, counts), at: now() }
     for (const event of events) if (event.start > now()) askHeadsUp(event)
   }
 
@@ -580,6 +638,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     // Switching voice ID off lets every voice ask for anything: only the person's own click in the bot may do it. On asks nothing.
     const ownerSaid = sameToken(ctx?.overlayKey ?? '', overlayKey)
     if (before.voice.voiceId && !result.config.voice.voiceId && !ownerSaid) throw fail(403, VOICE_ID_OFF_OWNER_ONLY)
+    // Quick chat and headphones switched on need the same click; switching them off asks nothing.
+    if (!ownerSaid) for (const [key, sentence] of OWNER_ONLY_ON) if (!before.voice[key] && result.config.voice[key]) throw fail(403, sentence)
     setConfig(result.config, { ownerSaid })
     // Noted from the settings as they now stand (read back through the same rules as stored ones), which is what undo will compare.
     noteForUndo(entryFor(before, op, config, result.message))
@@ -786,8 +846,10 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       return state()
     },
     'GET /v1/commands': () => commands.snapshot(),
-    'POST /v1/voice': body => {
-      // Talk live is said to be on only while a talk is open (the overlay's token route opened it); off needs nothing.
+    'POST /v1/voice': (body, ctx) => {
+      // Whether audio is flowing to Google is the overlay's to say, either way: anyone else lowering it would hide the red mark while
+      // it streams. Talk live is said to be on only while a talk is open (the overlay's token route opened it).
+      if (body.live !== undefined) fromOverlay(ctx)
       if (body.live === true && !liveTalk) throw fail(409, 'Talk live is not on.')
       voice.set(body)
       return state()
@@ -896,7 +958,11 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       return { ticket }
     },
     // Questions for the person. Anyone with the token may ask; only the overlay can answer. Only these four fields are read: a `low` in the body is ignored (information cards are the runtime's own).
-    'POST /v1/cards/ask': body => ({ ticket: cards.askTicket({ kind: body.kind, text: body.text, options: body.options, waitMs: Number.isFinite(body.waitMs) ? body.waitMs : undefined }) }),
+    'POST /v1/cards/ask': body => {
+      // The runtime's own consent cards (trust-listen, trust-full, trust-gemini) are its alone: the bot waits on their kind.
+      if (typeof body.kind === 'string' && body.kind.startsWith('trust-')) throw fail(400, "a question cannot use the bot's own consent names")
+      return { ticket: cards.askTicket({ kind: body.kind, text: body.text, options: body.options, waitMs: Number.isFinite(body.waitMs) ? body.waitMs : undefined }) }
+    },
     'GET /v1/cards/ticket': (_body, ctx) => cards.wait(ctx.query.get('id'), Number(ctx.query.get('wait') ?? 0)),
     'POST /v1/cards/answer': (body, ctx) => (fromOverlay(ctx), cards.answer(body), state()),
     // Mini Hub waits for the owner's answer: the bot points them there. The answer itself is given only in Mini Hub, so

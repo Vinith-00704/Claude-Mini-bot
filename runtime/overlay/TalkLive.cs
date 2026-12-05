@@ -470,7 +470,7 @@ namespace MiniBot
             if (token == null) { End(NoGemini, "token", g); return; }
             if (!Current(g)) { token.Zero(); return; }
             // The indicator before anything is heard.
-            try { api.Post("/v1/voice", new Dictionary<string, object> { { "state", "listening" }, { "live", true } }); }
+            try { api.Overlay("/v1/voice", new Dictionary<string, object> { { "state", "listening" }, { "live", true } }); }
             catch (ApiException) { token.Zero(); End(NoIndicator, "indicator", g); return; }
             IAudioSink output;
             try { output = SinkMaker(); }
@@ -654,7 +654,7 @@ namespace MiniBot
             lane.Post(delegate
             {
                 try { api.Overlay("/v1/live/end", new Dictionary<string, object> { { "reason", code ?? "" } }); } catch (ApiException) { }
-                try { api.Post("/v1/voice", new Dictionary<string, object> { { "state", idle }, { "live", false } }); } catch (ApiException) { }
+                try { api.Overlay("/v1/voice", new Dictionary<string, object> { { "state", idle }, { "live", false } }); } catch (ApiException) { }
             });
             lock (sync) closing--;
             Raise(Ended, reason ?? "");
@@ -668,7 +668,7 @@ namespace MiniBot
             {
                 if (On) return;
                 try { api.Overlay("/v1/live/end", new Dictionary<string, object> { { "reason", "stale" } }); } catch (ApiException) { }
-                try { api.Post("/v1/voice", new Dictionary<string, object> { { "state", IdleVoiceState() }, { "live", false } }); } catch (ApiException) { }
+                try { api.Overlay("/v1/voice", new Dictionary<string, object> { { "state", IdleVoiceState() }, { "live", false } }); } catch (ApiException) { }
             });
         }
 

@@ -160,7 +160,7 @@ export const register: Register = on => {
         // The phone's own tools go to the Mini app; the PC's tools that have no use here are not served.
         const phone = phoneTool(String(e.tool))
         // As for every other Mini tool: a subagent cannot read the phone, where the owner would not see it happen.
-        if (phone && typeof (e as unknown as Record<string, unknown>).agentId === 'string') return { deny: MAIN_ONLY }
+        if (phone && typeof (e as unknown as Record<string, unknown>).agentId === 'string') return denyWithStatus(MAIN_ONLY)
         if (phone) return await servePhone($, phone, e as unknown as Record<string, unknown>, next.signal)
         const pcOnly = controlTool(String(e.tool))
         if (pcOnly && !isSharedTool(pcOnly)) return denyWithStatus(PHONE_DENY)

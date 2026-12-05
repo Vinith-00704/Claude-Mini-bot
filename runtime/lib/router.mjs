@@ -36,6 +36,8 @@ const MAX_ROUNDS = 4
 const HISTORY_KEEP = 12
 const HISTORY_QUIET_MS = 10 * 60 * 1000
 const MAX_SHOWN_LINES = 20
+// How much of a message that was not handed over is shown back to the person.
+const NOT_HANDED_SHOW = 300
 
 // Before any prefix is looked at, the words are read as a person sees them: compatibility forms folded (full-width letters and
 // punctuation, NFKC), invisible format and direction characters taken out, leading space dropped. Only for the checks: the
@@ -104,7 +106,14 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
         case 'ask_claude': {
           const original = typeof words === 'string' ? words.trim() : ''
           if (original === '') return { result: "failed: I didn't catch what to hand over. Say it again." }
-          const item = toMain({ text: original, source, ...(id ? { id } : {}) })
+          let item
+          try {
+            item = toMain({ text: original, source, ...(id ? { id } : {}) })
+          } catch (error) {
+            // Not handed over: Gemini is told so, and so is the person (typed chat shows it, see `answer`).
+            const why = error?.status && typeof error.message === 'string' ? error.message : "it didn't go through."
+            return { result: failed(error), handFailed: why }
+          }
           return { result: SENT, promptId: item.id }
         }
         case 'todo_add': {
@@ -186,6 +195,8 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
     const messages = [...history, { role: 'user', parts: [{ text }] }]
     const shown = []
     let handed = false
+    // Why the hand-off to Claude failed, when it did: the person is told, whatever Gemini says.
+    let handFailed = null
     // Whether one of Mini's own tools has run for this message: after that, the words are never sent to Claude as well.
     let localRan = false
     try {
@@ -203,6 +214,7 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
           // Handed over once: a second ask_claude in the same turn would send the same words twice.
           const ran = call.name === 'ask_claude' && handed ? { result: SENT } : await runTool(call.name, call.args, { words: text, source: 'text', id })
           if (call.name === 'ask_claude' && ran.result === SENT) handed = true
+          if (call.name === 'ask_claude' && ran.handFailed) handFailed = ran.handFailed
           if (call.name !== 'ask_claude') localRan = true
           if (ran.shown) shown.push(ran.shown)
           results.push({ functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response: { result: ran.result } } })
@@ -212,6 +224,13 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
       remember('user', text)
       if (reply === null) reply = ''
       remember('model', reply)
+      if (handFailed !== null && !handed) {
+        // Gemini may have said it was on it: only this is true. The words are shown back, so they can be sent again.
+        const sentence = `That was not handed to Claude: ${handFailed.replace(/[.]*$/, '')}. Your words, to send again: "${text.slice(0, NOT_HANDED_SHOW)}${text.length > NOT_HANDED_SHOW ? '…' : ''}"`
+        if (isShowing(id)) activity.set({ phase: 'error', id, source: 'bot', by: 'gemini', preview: { text: sentence, isError: true } })
+        else notify(sentence)
+        return
+      }
       if (handed) {
         // Gemini's short line, shown while the message waits for Claude, and only until Claude's own words come.
         const a = activity.snapshot()

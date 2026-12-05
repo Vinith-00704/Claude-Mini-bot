@@ -1341,6 +1341,7 @@ namespace MiniBot
                 // Learn my voice (the Voice page) needs the microphone: asked on the bot's own card, and the name listener keeps off it.
                 settings.AskMicrophone = AskMicrophoneForVoice;
                 settings.LearningVoice = delegate (bool on) { learningVoice = on; UpdateWakePause(); };
+                settings.TalkLiveBusy = delegate { return TalkLiveOn() || talkAsking; };
             }
             settings.LoadState(st, isNew);
             settings.ShowTab(tab);

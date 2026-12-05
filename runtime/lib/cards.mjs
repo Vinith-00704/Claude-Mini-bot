@@ -15,9 +15,13 @@ export class Cards {
   #queue = []
   #tickets = new Map()
 
-  constructor({ now = Date.now, timers = { set: setTimeout, clear: clearTimeout } } = {}) {
+  #shown
+
+  /** `shown()` says whether the bot is on the screen to show a card: an information card's time-out starts only once it is. */
+  constructor({ now = Date.now, timers = { set: setTimeout, clear: clearTimeout }, shown = () => true } = {}) {
     this.#now = now
     this.#timers = timers
+    this.#shown = shown
   }
 
   /**
@@ -26,17 +30,35 @@ export class Cards {
    * (a designed bot, for the person to look at before they say yes). Resolves the id of the choice.
    * `low` is for the runtime's own information cards (a meeting's heads-up, the morning briefing) and is never read from a request: such a
    * card is shown only while no other card waits, and a question that arrives while it is up takes its place at once. It keeps its
-   * place in the line, its own time-out and its answers; it is only never put in front of a question.
+   * place in the line, its own time-out and its answers; it is only never put in front of a question. Its time-out starts when it is
+   * first shown (not when it was asked: it may wait behind another card, or for the bot to come on the screen). `until` (a time) and
+   * `render(now)` are for such a card too and never come from a request: after `until` the card is dropped without ever being shown, and
+   * `render` works out its words (`{ text, preview }`) at the moment it is shown, so a time in them is never old.
    */
-  ask({ kind, text, options, waitMs, preview, low }) {
+  ask({ kind, text, options, waitMs, preview, low, until, render }) {
     const clean = typeof text === 'string' ? text.slice(0, MAX_TEXT) : ''
     if (clean.trim() === '') throw fail(400, 'a question has text')
     if (!Array.isArray(options) || options.length < 2 || options.length > 3) throw fail(400, 'a question has two or three answers')
     const list = options.map(o => ({ id: String(o.id).slice(0, 40), label: String(o.label).slice(0, 60), primary: o.primary === true }))
     return new Promise(resolve => {
       const id = `c${(this.#seq += 1).toString(36)}${Math.random().toString(36).slice(2, 8)}`
-      const card = { id, kind: typeof kind === 'string' ? kind.slice(0, 20) : 'question', text: clean, options: list, preview: preview ?? null, low: low === true, resolve, timer: null }
-      if (waitMs) {
+      const isLow = low === true
+      const card = {
+        id,
+        kind: typeof kind === 'string' ? kind.slice(0, 20) : 'question',
+        text: clean,
+        options: list,
+        preview: preview ?? null,
+        low: isLow,
+        until: isLow && Number.isFinite(until) ? until : null,
+        render: isLow && typeof render === 'function' ? render : null,
+        waitMs: waitMs || 0,
+        seen: false,
+        resolve,
+        timer: null,
+      }
+      // A question's time-out runs from the moment it is asked; an information card's from the moment it is first shown (see current).
+      if (waitMs && !isLow) {
         card.timer = this.#timers.set(() => this.#settle(id, 'timeout'), waitMs)
         card.timer?.unref?.()
       }
@@ -106,9 +128,25 @@ export class Cards {
     for (const card of [...this.#queue]) this.#settle(card.id, 'stopped')
   }
 
-  /** The question to show now, if any: the first one that is not an information card, else the first of those. Oldest first among equals. */
+  /**
+   * The question to show now, if any: the first one that is not an information card, else the first of those. Oldest first among equals.
+   * An information card whose time has passed before it was ever shown is dropped here; the one that is shown starts its time-out.
+   */
   current() {
+    const now = this.#now()
+    for (const old of this.#queue.filter(c => c.until !== null && c.until <= now && !c.seen)) this.#settle(old.id, 'timeout')
     const card = this.#queue.find(c => !c.low) ?? this.#queue[0]
-    return card ? { id: card.id, kind: card.kind, text: card.text, options: card.options, ...(card.preview ? { preview: card.preview } : {}) } : null
+    if (!card) return null
+    if (card.low && !card.seen && this.#shown()) {
+      card.seen = true
+      if (card.waitMs > 0) {
+        card.timer = this.#timers.set(() => this.#settle(card.id, 'timeout'), card.waitMs)
+        card.timer?.unref?.()
+      }
+    }
+    const words = card.render ? card.render(now) : null
+    const text = typeof words?.text === 'string' && words.text.trim() !== '' ? words.text.slice(0, MAX_TEXT) : card.text
+    const preview = words?.preview ?? card.preview
+    return { id: card.id, kind: card.kind, text, options: card.options, ...(preview ? { preview } : {}) }
   }
 }
