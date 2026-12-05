@@ -17,3 +17,7 @@ desktop.ini
 *.wav
 ggml-*.bin
 whisper-cli.exe
+
+# Secrets: the real .env lives in the data folder, outside this repository; this only prevents an accident
+.env
+.env.*

@@ -20,6 +20,7 @@ import { Commands } from './commands.mjs'
 import { Computer } from './computer.mjs'
 import { Focus, FOCUS_OFF, FOCUS_OVER } from './focus.mjs'
 import { createGemini } from './gemini.mjs'
+import { createEnvKey } from './envkey.mjs'
 import { Keeper } from './keeper.mjs'
 import { Permissions } from './permissions.mjs'
 import { platformFor } from './platform.mjs'
@@ -202,6 +203,16 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   // Google's Gemini, for talking only. Its address is Google's; `MINI_BOT_GEMINI_URL` (never the settings) points it at a
   // practice server instead. Only model names are kept in gemini.json; the key stays in `secrets`.
   const gemini = createGemini({ secrets, baseUrl: process.env.MINI_BOT_GEMINI_URL || undefined, now, file: join(dataDir, 'gemini.json') })
+  // The `.env` file in the data folder where the owner pastes the Gemini key: on its first look the key moves into `secrets` and the
+  // line is blanked. It tells the owner through the bubble, like a "say" routine; it never gives any consent. PC only.
+  const envKey = createEnvKey({
+    file: join(dataDir, '.env'),
+    gemini,
+    announce: text => {
+      announcement = { id: `env-key-${now()}`, text, at: now() }
+    },
+    now,
+  })
   // A live talk the overlay has opened (a token was handed out and it has not ended). Kept in memory only.
   let liveTalk = null
   const cards = new Cards({ now })
@@ -1153,6 +1164,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     await briefing.load()
     if (!platform.phone) await calendar.linked()
     if (!platform.phone) await gemini.load()
+    if (!platform.phone) await envKey.ensureFile()
     // Read in the background: it is Windows' decryption, and only the counts in /v1/state wait for it.
     if (!platform.phone) void voiceprint.load()
     await rm(join(dataDir, OFF_FLAG), { force: true }).catch(() => {})
@@ -1174,6 +1186,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       fireRoutines()
       fireCalendar()
       fireBriefing()
+      if (!platform.phone && !isStopping) void envKey.poll()
     }, ROUTINE_CHECK_MS)
     routineTimer.unref?.()
     maybeOffer()
