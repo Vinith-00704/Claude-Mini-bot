@@ -135,15 +135,47 @@ export class Routines {
     return this.#view(item)
   }
 
-  /** Removes one by its id or its number in the list. */
-  remove(which) {
+  #find(which) {
     const key = String(which ?? '').trim()
     const byNumber = /^\d+$/.test(key) ? this.list()[Number(key) - 1]?.id : undefined
-    const target = this.#items.find(r => r.id === key || r.id === byNumber)
+    return this.#items.find(r => r.id === key || r.id === byNumber)
+  }
+
+  /** One by its id or its number in the list, as it is stored (its time in its stored form), or null. For undo; nothing is changed. */
+  peek(which) {
+    const target = this.#find(which)
+    return target ? { id: target.id, kind: target.kind, text: target.text, when: JSON.parse(JSON.stringify(target.when)) } : null
+  }
+
+  /** Removes one by its id or its number in the list. */
+  remove(which) {
+    const target = this.#find(which)
     if (!target) throw fail(404, 'there is no such routine')
     this.#items = this.#items.filter(r => r !== target)
     this.#save()
     return this.#view(target)
+  }
+
+  /**
+   * Puts a removed reminder back (undo). Only a reminder comes back this way: a routine that gives Claude a prompt runs by itself,
+   * so it is only ever added with the person's yes. It is read again as strictly as a new one.
+   */
+  restore({ id, kind, text, when }) {
+    if (kind !== 'say') throw fail(400, 'Only a reminder can be put back this way.')
+    const words = typeof text === 'string' ? text.trim() : ''
+    if (words === '' || words.length > MAX_TEXT || words.startsWith('/')) throw fail(400, 'That reminder cannot be put back.')
+    const w = when ?? {}
+    const whole = (n, max) => Number.isInteger(n) && n >= 0 && n <= max
+    const valid = typeof w.once === 'number' && Number.isFinite(w.once)
+      ? { once: w.once }
+      : whole(w.hour, 23) && whole(w.minute, 59) && Array.isArray(w.days) && w.days.length > 0 && w.days.every(d => whole(d, 6))
+        ? { hour: w.hour, minute: w.minute, days: [...new Set(w.days)] }
+        : null
+    if (!valid) throw fail(400, 'That reminder cannot be put back.')
+    if (this.#items.length >= MAX_ROUTINES) throw fail(429, `At most ${MAX_ROUTINES} routines. Remove one first.`)
+    // It keeps its id when that is free, so an older note about it (undo of its adding) still finds it.
+    const keep = typeof id === 'string' && /^[0-9a-f]{8}$/.test(id) && !this.#items.some(r => r.id === id) ? { id } : {}
+    return this.add({ ...keep, kind: 'say', text: words, when: valid })
   }
 
   /** Takes out what has come due: each one-time thing goes, each repeating one moves on to its next time. */

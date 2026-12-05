@@ -24,6 +24,7 @@ import { Routines } from './routines.mjs'
 import { Secrets } from './secrets.mjs'
 import { Session } from './session.mjs'
 import { Trust } from './trust.mjs'
+import { applyInverse, ASK_AGAIN, cannotUndoEntry, CANNOT_UNDO, entryFor, NOTHING_TO_UNDO, routineAddedEntry, routineRemovedEntry, Undo } from './undo.mjs'
 import { indicatorFor, isVisible } from './visibility.mjs'
 
 // 2: configuration owned here, prompt queue, activity and voice state.
@@ -148,8 +149,8 @@ const openHubShell = exe => {
 // On the phone, what only the PC has: the mouse and keyboard, the screen, the page in front, the companion's own
 // permission questions, starting with the PC, what the Windows overlay is asked to do, and Mini Hub's notice.
 const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/']
-// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too.
-const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design'])
+// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's.
+const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo'])
 const isPcOnly = (method, path) => PC_ONLY_ROUTES.has(`${method} ${path}`) || PC_ONLY_PREFIXES.some(prefix => path.startsWith(prefix))
 const NONCE = /^[0-9a-f]{32,128}$/
 
@@ -221,6 +222,11 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   let keeper = null
   const prompts = new Prompts({ now, checkImage: isScreenshot, checkPath: kindOfPath, canWait: () => keeper.isWanted })
   const routines = new Routines({ file: join(dataDir, 'routines.json'), now })
+  // The last ten changes Mini made to itself, each with what takes it back. Kept on disk; on the phone nothing is noted.
+  const undo = new Undo({ file: join(dataDir, 'undo.json'), now })
+  const noteForUndo = entry => {
+    if (entry && !platform.phone) undo.record(entry)
+  }
   let announcement = null
   let routineTimer = null
   let offered = false
@@ -305,6 +311,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     cards.dismiss(`trust-${kind}`)
     void cards.ask({ kind: `trust-${kind}`, text: TRUST_QUESTIONS[kind](), options: [ANSWER_YES, ANSWER_NO] }).then(choice => {
       if (choice !== 'yes') return
+      noteForUndo(cannotUndoEntry())
       trust.set(kind, true)
       if (kind === 'listen') permissions.grant('microphone', { confirmed: true })
       // A session with full access works across every drive, which is set when it starts.
@@ -320,6 +327,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
 
   /** Taking one back needs nothing, and takes effect at once. Anything live through Gemini reads `trust.get('gemini')` and ends with it. */
   const dropTrust = kind => {
+    if (trust.get(kind)) noteForUndo(cannotUndoEntry())
     trust.set(kind, false)
     if (kind === 'listen') voice.stop()
     if (kind === 'full' && computer.snapshot().status !== 'off') computer.stop({ reason: 'full access was turned off' })
@@ -440,15 +448,53 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   })
 
   const change = op => {
+    const before = config
     const result = applyOp(config, op)
     if ('error' in result) throw fail(400, result.error)
     setConfig(result.config)
+    // Noted from the settings as they now stand (read back through the same rules as stored ones), which is what undo will compare.
+    noteForUndo(entryFor(before, op, config, result.message))
     return { ...state(), message: result.message }
   }
 
   // The routes only the overlay may call: they carry the person's answers.
   const fromOverlay = ctx => {
     if (!sameToken(ctx.overlayKey, overlayKey)) throw fail(403, 'only the bot itself can answer for the person')
+  }
+
+  /** A routine just added: noted for undo, and handed back. */
+  const added = routine => {
+    noteForUndo(routineAddedEntry(routine))
+    return routine
+  }
+
+  // Who takes back each kind of note in the undo journal. Each answers {} when it did, or { refused: why }.
+  const undoers = {
+    config: inverse => {
+      const applied = applyInverse(config, inverse)
+      if ('error' in applied) return { refused: applied.error }
+      setConfig(applied.config)
+      return {}
+    },
+    // What undo will not take back: it says so once, and the note is gone, so the next undo is about the change before it.
+    blocked: () => ({ refused: CANNOT_UNDO }),
+    routine: inverse => {
+      // A removed routine that gives Claude a prompt is never put back by undo: only the person's yes adds one.
+      if (inverse?.refuse === true) return { refused: ASK_AGAIN }
+      if (typeof inverse?.remove === 'string') {
+        try {
+          routines.remove(inverse.remove)
+        } catch {
+          return { refused: 'That routine is already gone.' }
+        }
+        return {}
+      }
+      if (inverse?.add && typeof inverse.add === 'object') {
+        routines.restore(inverse.add)
+        return {}
+      }
+      return { refused: "That can't be undone any more." }
+    },
   }
 
   const routes = {
@@ -674,6 +720,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       if (typeof body.on === 'boolean') {
         const applied = applyOp(config, { op: 'settings', patch: { assistant: { session: body.on, offered: true } } })
         if ('error' in applied) throw fail(400, applied.error)
+        if (applied.config.assistant.session !== config.assistant.session) noteForUndo(cannotUndoEntry())
         setConfig(applied.config)
       }
       if (body.restart === true) await keeper.restart()
@@ -683,17 +730,36 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     'GET /v1/routines': () => ({ routines: routines.list() }),
     'POST /v1/routines': body => {
       const checked = routines.check(body)
-      if (checked.kind === 'say') return { routine: routines.add(checked) }
+      if (checked.kind === 'say') return { routine: added(routines.add(checked)) }
       if (!overlay.isAttached) throw fail(409, 'the bot is not on the screen to ask you')
       const ticket = cards.askTicket({
         kind: 'routine',
         text: `Add a routine that runs by itself?\n"${checked.text}"\nWhen: ${String(body.when).slice(0, 60)}`,
         options: [{ id: 'yes', label: 'Add it', primary: true }, { id: 'no', label: 'No' }],
         waitMs: 2 * 60 * 1000,
-      }, choice => (choice === 'yes' ? { routine: routines.add(checked) } : {}))
+      }, choice => (choice === 'yes' ? { routine: added(routines.add(checked)) } : {}))
       return { ticket }
     },
-    'POST /v1/routines/remove': body => ({ removed: routines.remove(body.which) }),
+    'POST /v1/routines/remove': body => {
+      const raw = routines.peek(body.which)
+      const removed = routines.remove(body.which)
+      if (raw) noteForUndo(routineRemovedEntry(raw))
+      return { removed }
+    },
+    // Undo: what can be taken back, newest first, and taking back the newest. Neither asks the person: undo only ever
+    // gives back something harmless, and what it cannot give back it says so (see undo.mjs).
+    'GET /v1/undo': () => ({ items: undo.list().map(({ id, label }) => ({ id, label })) }),
+    'POST /v1/undo': () => {
+      const item = undo.pop()
+      if (!item) return { ...state(), refused: NOTHING_TO_UNDO }
+      let outcome
+      try {
+        outcome = undoers[item.kind] ? undoers[item.kind](item.inverse) : { refused: "I can't undo that one." }
+      } catch (error) {
+        outcome = { refused: error.status ? error.message : "I couldn't undo that." }
+      }
+      return 'refused' in outcome ? { ...state(), refused: outcome.refused } : { ...state(), undone: item.label }
+    },
     // On the phone: where the Mini app's hands are (for the phone tools), and the runtime's proof that it holds the overlay key.
     ...(platform.phone
       ? {
@@ -788,6 +854,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     } catch {}
     await trust.load()
     await routines.load()
+    await undo.load()
     await rm(join(dataDir, OFF_FLAG), { force: true }).catch(() => {})
     // What the person allowed for good is theirs across a restart; everything else starts with nothing granted.
     if (trust.get('mic') || trust.get('listen')) permissions.grant('microphone', { confirmed: true })
@@ -820,6 +887,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     cards.clear()
     await keeper.shutdown().catch(() => {})
     overlay.stop()
+    await undo.settled()
     await new Promise(resolve => (server ? server.close(resolve) : resolve()))
     server?.closeAllConnections?.()
     await rm(infoFile, { force: true })
