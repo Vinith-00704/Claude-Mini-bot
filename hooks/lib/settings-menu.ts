@@ -3,7 +3,7 @@
 
 import { ask, pick, type Item } from './prompts'
 import { loadConfig } from './config'
-import { commit } from './lifecycle'
+import { commitField } from './lifecycle'
 import { activeProfile } from './profiles'
 import { currentValue, fieldsIn, GROUPS, SETTINGS_GROUPS, type Field, type GroupId } from './fields'
 import type { Engine } from './types'
@@ -15,11 +15,13 @@ export async function editField($: Engine, field: Field, profileId: string): Pro
   let raw: string | undefined
 
   if (field.kind === 'text') {
-    const extra = field.id === 'notes' ? 'Clear notes' : ['panel-size', 'hotkey', 'talk-key', 'look-key', 'summarize-key', 'terminal-key', 'computer-stop-key', 'assistant-model', 'voice-name'].includes(field.id) ? 'Reset to default' : 'Cancel'
+    const extra = field.id === 'notes' ? 'Clear notes' : ['panel-size', 'hotkey', 'talk-key', 'look-key', 'summarize-key', 'terminal-key', 'talk-live-key', 'briefing-time', 'computer-stop-key', 'assistant-model', 'voice-name'].includes(field.id) ? 'Reset to default' : 'Cancel'
     const hints: Record<string, string> = {
       hotkey: ' Type a shortcut like Ctrl+Alt+H, or "off", under "Other".',
       'talk-key': ' Type a shortcut like Ctrl+Alt+Space, or "off", under "Other".',
       'look-key': ' Type a shortcut like Ctrl+Alt+Q, or "off", under "Other".',
+      'talk-live-key': ' Type a shortcut like Ctrl+Alt+G, or "off", under "Other".',
+      'briefing-time': ' Type a time like 08:00 (24-hour) under "Other".',
       'voice-name': ' Type the name of a Windows voice, such as Microsoft Zira Desktop, under "Other".',
       'voice-speed': ' Type a number from -5 to 5 (0 is normal) under "Other".',
       'assistant-model': ' Type a model such as sonnet, opus or haiku under "Other".',
@@ -46,7 +48,8 @@ export async function editField($: Engine, field: Field, profileId: string): Pro
 
   const applied = field.apply(config, profileId, raw)
   if ('error' in applied) return $.ui.log(applied.error)
-  await commit($, applied.config)
+  const refused = await commitField($, field, applied)
+  if (refused) return $.ui.log(refused)
   $.ui.log(`${field.label} is now ${currentValue(field, applied.config, profileId)}.`)
 }
 

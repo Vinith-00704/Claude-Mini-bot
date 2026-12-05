@@ -34,7 +34,8 @@ import { indicatorFor, isVisible } from './visibility.mjs'
 // 7: running on an Android phone, with the Mini app as the overlay.
 // 8: the notice that Mini Hub is waiting for the owner's answer.
 // 9: add-ons, moves, the look in the state, the wardrobe.
-export const VERSION = 9
+// 10: Gemini and the helpers.
+export const VERSION = 10
 const MAX_BODY = 64 * 1024
 // The list of slash commands is a long request: a session with many skills makes it so.
 // So is the overlay's report of a look or a step, which carries a picture of the screen, and
@@ -292,12 +293,13 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const ANSWER_NO = { id: 'no', label: 'Not now' }
   const TRUST_QUESTIONS = {
     listen: () => `Let ${activeProfile(config).name} listen for its name all the time, so you can just say "Hey ${activeProfile(config).name}"?\nYour microphone stays on, and a small mark on your screen says so the whole time. Listening happens on this PC: nothing leaves it until you say the name, and then only what you say to it goes to Claude. You can turn it off any time.`,
+    gemini: () => `Let ${activeProfile(config).name} talk to you through Google's Gemini? While Talk live is on, what you say is streamed to Google to answer you, and while Quick chat is on, what you type goes to Gemini first. On Google's free tier, Google may use it to improve its products. Claude's answers, your to-dos, calendar and voiceprint never go to Google. Nothing is sent while both are off. You can turn it off any time.`,
     full: () => `Give Claude full access to your mouse and keyboard?\nClaude Code's session can then use any app without asking you first or about every step. It still asks you before anything important: sending, deleting, buying, submitting, and deleting, adding or changing files, programs and settings. It only ever acts on what you ask it. You still see it working, moving your mouse pauses it, ${config.computer.stopKey} stops it, and every step is logged. It stays on until you turn it off. It can never use terminals and code editors, password managers, sign-in or security screens, administrator windows or password fields.`,
   }
 
   /** Puts up the question that turns one of them on. Only the person's own click in the bot can answer it. */
   const askTrust = kind => {
-    if (!TRUST_QUESTIONS[kind]) throw fail(400, 'what is listen or full')
+    if (!TRUST_QUESTIONS[kind]) throw fail(400, 'what is listen, full or gemini')
     if (!overlay.isAttached) throw fail(409, 'the bot is not on the screen to ask you')
     if (trust.get(kind)) return
     cards.dismiss(`trust-${kind}`)
@@ -310,7 +312,13 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     })
   }
 
-  /** Taking one back needs nothing, and takes effect at once. */
+  /**
+   * Whether Quick chat is really on: the person chose it, and Google's Gemini is allowed. Without that allowance the setting is kept
+   * but does nothing, so a typed message goes where it always went (nothing here may send a word to Google without it).
+   */
+  const quickChatOn = () => config.voice.quickChat && trust.get('gemini')
+
+  /** Taking one back needs nothing, and takes effect at once. Anything live through Gemini reads `trust.get('gemini')` and ends with it. */
   const dropTrust = kind => {
     trust.set(kind, false)
     if (kind === 'listen') voice.stop()
@@ -412,6 +420,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     permissions: permissions.snapshot(),
     indicator: indicatorFor(permissions, voice.snapshot().state === 'standby'),
     trust: trust.snapshot(),
+    quickChatOn: quickChatOn(),
     assistant: { ...keeper.snapshot(), startsWithPc: pcStart },
     sessions: prompts.sessions(),
     card: cards.current(),

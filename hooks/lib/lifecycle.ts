@@ -10,7 +10,7 @@
 
 import { connect, dataDir, request, type Link } from './client'
 import { hasUnsentChange, loadConfig, normalizeConfig, saveConfig, setUnsentChange } from './config'
-import type { Config, Engine, RuntimeState } from './types'
+import type { Config, Engine, RuntimeState, SettingsPatch } from './types'
 
 const START_WAIT_MS = 8000
 const STOP_WAIT_MS = 4000
@@ -35,6 +35,30 @@ export async function commit($: Engine, config: Config): Promise<void> {
     await saveConfig($, config)
     await setUnsentChange($, true)
   }
+}
+
+/**
+ * Sends one named change to the settings the companion keeps as they stand when a whole copy arrives (the voice settings and the
+ * Talk live key), through the same route the bot's own changes take. They are changed while the companion runs; with none running
+ * there is nothing to change them in, and it says so. Resolves why it did not happen, or null.
+ */
+export async function commitSettingsChange($: Engine, patch: SettingsPatch): Promise<string | null> {
+  const link = await connect($)
+  if (!link) return 'Gemini and the helpers are changed while Mini Bot is running. /mini-bot start first.'
+  // A change made while the companion was down goes first, as it always wins.
+  const local = await loadConfig($)
+  if (await hasUnsentChange($)) await commit($, local)
+  const reply = await request<RuntimeState>($, link, 'POST', '/v1/config/apply', { op: 'settings', patch })
+  if (!reply.ok) return reply.error
+  await saveConfig($, { ...normalizeConfig(reply.data.config), wasRunning: local.wasRunning })
+  return null
+}
+
+/** Keeps a change one field made: the field's own way (see `viaCompanion`), or the whole copy. Resolves why it did not happen, or null. */
+export async function commitField($: Engine, field: { viaCompanion?: true }, applied: { config: Config; patch?: SettingsPatch }): Promise<string | null> {
+  if (field.viaCompanion && applied.patch) return commitSettingsChange($, applied.patch)
+  await commit($, applied.config)
+  return null
 }
 
 /** Takes the companion's copy as the local one (what the person changed in the floating UI). */

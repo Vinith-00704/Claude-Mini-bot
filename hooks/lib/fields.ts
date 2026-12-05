@@ -12,6 +12,7 @@ import {
   ANCHORS,
   appName,
   AVATARS,
+  BRIEFING_DAYS,
   CONTROL_ACTIONS_RANGE,
   CONTROL_LEVELS,
   CONTROL_MINUTES_RANGE,
@@ -20,8 +21,11 @@ import {
   DEFAULT_LOOK_KEY,
   DEFAULT_STOP_KEY,
   DEFAULT_SUMMARIZE_KEY,
+  DEFAULT_TALK_LIVE_KEY,
   DEFAULT_TALK_KEY,
   DEFAULT_TERMINAL_KEY,
+  FOCUS_RANGE,
+  HEADS_UP_RANGE,
   hexColor,
   IDLE_STYLES,
   MODEL_LABELS,
@@ -58,6 +62,7 @@ export type GroupId =
   | 'shortcut'
   | 'computer'
   | 'assistant'
+  | 'voice'
   | 'personality'
 
 export const GROUPS: { id: GroupId; label: string }[] = [
@@ -73,6 +78,7 @@ export const GROUPS: { id: GroupId; label: string }[] = [
   { id: 'shortcut', label: 'Shortcuts' },
   { id: 'computer', label: 'Computer control' },
   { id: 'assistant', label: 'Always-on assistant' },
+  { id: 'voice', label: 'Gemini and helpers' },
   { id: 'personality', label: 'Personality' },
 ]
 
@@ -83,13 +89,21 @@ export const PROFILE_GROUPS = GROUPS.filter(g =>
   ['name', 'look', 'animation', 'size-position', 'opacity', 'personality'].includes(g.id),
 )
 
-export type Applied = { config: Config } | { error: string }
+/** `patch` is the one change a global field makes, for the fields that travel to the companion as a named change (see `viaCompanion`). */
+export type Applied = { config: Config; patch?: SettingsPatch } | { error: string }
 
 export type Field = {
   id: string
   group: GroupId
   label: string
   scope: 'profile' | 'global'
+  /** Another way to name it in /mini-bot set, as the setting is written in the configuration: "voice.quickChat". */
+  path?: string
+  /**
+   * Set for the voice settings and the Talk live key: the companion keeps them as they stand when a whole copy of the settings
+   * arrives (an older session's copy must not erase them), so a change to one is sent as its own named change (commitField).
+   */
+  viaCompanion?: true
   kind: 'choice' | 'bool' | 'number' | 'text' | 'position'
   /** Fixed choices; for numbers, the presets offered beside a typed value. */
   options?: readonly string[]
@@ -104,10 +118,12 @@ const done = (result: Result): Applied => ('error' in result ? result : { config
 
 type Scope = { scope: 'profile'; patch: (value: never) => ProfilePatch } | { scope: 'global'; patch: (value: never) => SettingsPatch }
 
-const send = (config: Config, profileId: string, how: Scope, value: unknown): Applied =>
-  how.scope === 'profile'
-    ? done(patchProfile(config, profileId, (how.patch as (v: unknown) => ProfilePatch)(value)))
-    : done(patchSettings(config, (how.patch as (v: unknown) => SettingsPatch)(value)))
+const send = (config: Config, profileId: string, how: Scope, value: unknown): Applied => {
+  if (how.scope === 'profile') return done(patchProfile(config, profileId, (how.patch as (v: unknown) => ProfilePatch)(value)))
+  const patch = (how.patch as (v: unknown) => SettingsPatch)(value)
+  const result = patchSettings(config, patch)
+  return 'error' in result ? result : { config: result.config, patch }
+}
 
 function choiceField<T extends string>(
   id: string,
@@ -162,6 +178,7 @@ function numberField(
   presets: readonly string[],
   read: (config: Config, profile: Profile) => number,
   how: { scope: 'profile'; patch: (value: number) => ProfilePatch } | { scope: 'global'; patch: (value: number) => SettingsPatch },
+  unit = '%',
 ): Field {
   return {
     id,
@@ -171,7 +188,7 @@ function numberField(
     kind: 'number',
     options: presets,
     range,
-    show: (config, profile) => `${read(config, profile)}%`,
+    show: (config, profile) => `${read(config, profile)}${unit}`,
     apply: (config, profileId, raw) => {
       const value = Number(raw.trim().replace(/%$/, ''))
       if (!Number.isInteger(value) || value < range[0] || value > range[1]) {
@@ -201,9 +218,10 @@ function colorField(id: string, label: string, options: readonly string[], read:
 }
 
 /** A shortcut that works from any program: "off" turns it off, "reset" puts its first key back. */
-function keyField(id: string, label: string, name: 'talk' | 'look' | 'summarize' | 'terminal', first: string): Field {
+function keyField(id: string, label: string, name: 'talk' | 'look' | 'summarize' | 'terminal' | 'talkLive', first: string): Field {
   return {
     id,
+    ...(name === 'talkLive' ? { path: 'hotkey.talkLive', viaCompanion: true as const } : {}),
     group: 'shortcut',
     label,
     scope: 'global',
@@ -216,6 +234,9 @@ function keyField(id: string, label: string, name: 'talk' | 'look' | 'summarize'
     },
   }
 }
+
+/** A voice field: it can also be named as it is written in the configuration, and its change goes to the companion as a named change. */
+const at = (path: string, field: Field): Field => ({ ...field, path, viaCompanion: true })
 
 export const FIELDS: Field[] = [
   {
@@ -345,6 +366,33 @@ export const FIELDS: Field[] = [
   keyField('look-key', 'Key that shows Claude the window in front', 'look', DEFAULT_LOOK_KEY),
   keyField('summarize-key', 'Key that summarizes the page in front', 'summarize', DEFAULT_SUMMARIZE_KEY),
   keyField('terminal-key', "Key that opens Claude Code's own window", 'terminal', DEFAULT_TERMINAL_KEY),
+  keyField('talk-live-key', 'Key that starts and stops Talk live (Gemini)', 'talkLive', DEFAULT_TALK_LIVE_KEY),
+  // Gemini and the helpers. The labels are the ones the checks in shared/config.mjs use in their sentences. The Gemini key, the calendar link
+  // and the voiceprint are not here: they are never settings.
+  at('voice.quickChat', boolField('quick-chat', 'voice', 'Quick chat by Gemini', c => c.voice.quickChat, { scope: 'global', patch: quickChat => ({ voice: { quickChat } }) })),
+  at('voice.headphones', boolField('headphones', 'voice', 'Headphones', c => c.voice.headphones, { scope: 'global', patch: headphones => ({ voice: { headphones } }) })),
+  at('voice.voiceId', boolField('voice-id', 'voice', 'Voice ID', c => c.voice.voiceId, { scope: 'global', patch: voiceId => ({ voice: { voiceId } }) })),
+  at('voice.headsUpMinutes', numberField('heads-up-minutes', 'voice', 'Heads-up minutes', [...HEADS_UP_RANGE], ['0', '5', '10', '15'], c => c.voice.headsUpMinutes, { scope: 'global', patch: headsUpMinutes => ({ voice: { headsUpMinutes } }) }, ' minutes')),
+  at('voice.headsUpSay', boolField('heads-up-say', 'voice', 'Say the heads-up aloud', c => c.voice.headsUpSay, { scope: 'global', patch: headsUpSay => ({ voice: { headsUpSay } }) })),
+  at('voice.briefing.days', choiceField('briefing-days', 'voice', 'Briefing days', BRIEFING_DAYS, c => c.voice.briefing.days, { scope: 'global', patch: days => ({ voice: { briefing: { days } } }) })),
+  {
+    id: 'briefing-time',
+    path: 'voice.briefing.time',
+    viaCompanion: true,
+    group: 'voice',
+    label: 'Briefing time',
+    scope: 'global',
+    kind: 'text',
+    show: c => c.voice.briefing.time,
+    apply: (config, profileId, raw) => {
+      // "8:00" is 08:00, and "reset" is 08:00 too.
+      const word = raw.trim()
+      const time = ['reset', 'default'].includes(word.toLowerCase()) ? '08:00' : /^\d:[0-5]\d$/.test(word) ? `0${word}` : word
+      return send(config, profileId, { scope: 'global', patch: () => ({ voice: { briefing: { time } } }) }, time)
+    },
+  },
+  at('voice.briefingSay', boolField('briefing-say', 'voice', 'Say the briefing aloud', c => c.voice.briefingSay, { scope: 'global', patch: briefingSay => ({ voice: { briefingSay } }) })),
+  at('voice.focusMinutes', numberField('focus-minutes', 'voice', 'Focus minutes', [...FOCUS_RANGE], ['25', '50', '90'], c => c.voice.focusMinutes, { scope: 'global', patch: focusMinutes => ({ voice: { focusMinutes } }) }, ' minutes')),
   {
     id: 'assistant-model',
     group: 'assistant',
@@ -416,7 +464,10 @@ export const FIELDS: Field[] = [
   },
 ]
 
-export const findField = (id: string) => FIELDS.find(f => f.id === id.trim().toLowerCase())
+export const findField = (id: string) => {
+  const word = id.trim().toLowerCase()
+  return FIELDS.find(f => f.id === word || f.path?.toLowerCase() === word)
+}
 export const fieldsIn = (group: GroupId) => FIELDS.filter(f => f.group === group)
 
 /** The current value of a field, for the bot a profile id names (default: the active one). */

@@ -45,6 +45,13 @@ export const DEFAULT_LOOK_KEY = 'Ctrl+Alt+Q'
 // The key that has Claude summarize the page in front, and the key that opens the real Claude Code window of Mini's own session.
 export const DEFAULT_SUMMARIZE_KEY = 'Ctrl+Alt+P'
 export const DEFAULT_TERMINAL_KEY = 'Ctrl+Alt+T'
+// Talking live to Gemini has no key until the person gives it one.
+export const DEFAULT_TALK_LIVE_KEY = 'off'
+// Gemini, and the helpers (heads-up before a meeting, the morning briefing, focus mode). The secrets they need (the Gemini key, the calendar
+// link, the voiceprint) are never settings: they live in the encrypted store beside the runtime's data.
+export const BRIEFING_DAYS = ['off', 'daily', 'weekdays']
+export const HEADS_UP_RANGE = [0, 60]
+export const FOCUS_RANGE = [1, 240]
 // When a reply is said aloud: when the person spoke the prompt, always, or never.
 export const SPEAK_MODES = ['spoken', 'always', 'off']
 export const VOICE_RATE_RANGE = [-5, 5]
@@ -133,7 +140,9 @@ export const defaultProfile = (id = 'default', name = 'Mini') => ({
 // 4: a bot can have pixel art of its own and colours of its own, and there are two more shortcuts. A copy written by
 //    an earlier version cannot hold these (see keepWhatACopyCannotHold).
 // 5: add-ons, moves and play in each bot, the PC status beside them.
-export const CONFIG_VERSION = 5
+// 6: Gemini and the helpers: the voice group and the Talk live key. A copy written by an earlier version cannot hold them
+//    (see keepWhatACopyCannotHold).
+export const CONFIG_VERSION = 6
 
 export const defaultConfig = () => ({
   version: CONFIG_VERSION,
@@ -148,7 +157,7 @@ export const defaultConfig = () => ({
   notifications: { enabled: true, onTurnComplete: false, onAccessChange: true },
   startup: { mode: 'restore', stopWithSession: false },
   display: { modelLabel: 'full' },
-  hotkey: { toggle: DEFAULT_HOTKEY, talk: DEFAULT_TALK_KEY, look: DEFAULT_LOOK_KEY, summarize: DEFAULT_SUMMARIZE_KEY, terminal: DEFAULT_TERMINAL_KEY },
+  hotkey: { toggle: DEFAULT_HOTKEY, talk: DEFAULT_TALK_KEY, look: DEFAULT_LOOK_KEY, summarize: DEFAULT_SUMMARIZE_KEY, terminal: DEFAULT_TERMINAL_KEY, talkLive: DEFAULT_TALK_LIVE_KEY },
   // Live talking: when replies are said aloud, whether it goes on listening for a moment after a reply without its
   // name, whether what was heard waits to be checked before it is sent, and the Windows voice and its speed.
   live: { speak: 'spoken', followUp: true, review: false, voice: '', rate: 0 },
@@ -160,6 +169,11 @@ export const defaultConfig = () => ({
   // The PC's status: the small strip of numbers beside the bot (off until asked for), and whether the bot reacts to
   // what the PC reports. The readings themselves are never stored, sent or logged.
   status: { strip: false, react: true },
+  // Gemini and the helpers. Quick chat sends what is typed in the bot to Gemini first; it is off, and behaves as off until the
+  // person has allowed Gemini (the `gemini` trust), whatever it says here. Headphones let the person talk over Mini. Voice ID is
+  // whether only the owner's voice may hand work to Claude. Heads-up is how many minutes before a meeting (0 is never), the briefing
+  // is when and on which days, and each can be said aloud. Focus is the length a focus session has unless told another.
+  voice: { quickChat: false, headphones: false, voiceId: true, headsUpMinutes: 10, headsUpSay: false, briefing: { days: 'off', time: '08:00' }, briefingSay: false, focusMinutes: 25 },
   // Whether the companion was running when the person last started or stopped it.
   wasRunning: false,
 })
@@ -170,6 +184,7 @@ const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback
 const num = (value, min, max, fallback) =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback
 const text = (value, max, fallback) => (typeof value === 'string' ? value.slice(0, max) : fallback)
+const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/
 
 /** A colour written "#3fa7d6", in its one spelling, or null. */
 export const hexColor = raw => {
@@ -646,6 +661,8 @@ export const normalizeConfig = raw => {
   const live = rec(c.live)
   const assistant = rec(c.assistant)
   const status = rec(c.status)
+  const voice = rec(c.voice)
+  const briefing = rec(voice.briefing)
   return {
     version: CONFIG_VERSION,
     revision: num(c.revision, 0, Number.MAX_SAFE_INTEGER, 0),
@@ -675,6 +692,7 @@ export const normalizeConfig = raw => {
       look: parseHotkey(hotkey.look) ?? base.hotkey.look,
       summarize: parseHotkey(hotkey.summarize) ?? base.hotkey.summarize,
       terminal: parseHotkey(hotkey.terminal) ?? base.hotkey.terminal,
+      talkLive: parseHotkey(hotkey.talkLive) ?? base.hotkey.talkLive,
     },
     live: {
       speak: pick(live.speak, SPEAK_MODES, base.live.speak),
@@ -691,6 +709,19 @@ export const normalizeConfig = raw => {
     },
     computer: normalizeComputer(c.computer, base.computer),
     status: { strip: bool(status.strip, base.status.strip), react: bool(status.react, base.status.react) },
+    voice: {
+      quickChat: bool(voice.quickChat, base.voice.quickChat),
+      headphones: bool(voice.headphones, base.voice.headphones),
+      voiceId: bool(voice.voiceId, base.voice.voiceId),
+      headsUpMinutes: num(voice.headsUpMinutes, ...HEADS_UP_RANGE, base.voice.headsUpMinutes),
+      headsUpSay: bool(voice.headsUpSay, base.voice.headsUpSay),
+      briefing: {
+        days: pick(briefing.days, BRIEFING_DAYS, base.voice.briefing.days),
+        time: typeof briefing.time === 'string' && TIME_OF_DAY.test(briefing.time) ? briefing.time : base.voice.briefing.time,
+      },
+      briefingSay: bool(voice.briefingSay, base.voice.briefingSay),
+      focusMinutes: num(voice.focusMinutes, ...FOCUS_RANGE, base.voice.focusMinutes),
+    },
     wasRunning: bool(c.wasRunning, base.wasRunning),
   }
 }
@@ -699,15 +730,17 @@ export const normalizeConfig = raw => {
  * A whole copy of the settings, as Claude Code's side sends it, with what that copy cannot hold kept from the settings
  * as they stand. A Claude Code session that was opened before an update still runs the older code, shares the stored
  * settings with newer sessions, and writes them back without a bot's own art, its own colours, the newer shortcuts, a
- * bot's add-ons, clothes, moves and play, or the PC status.
+ * bot's add-ons, clothes, moves and play, the PC status, or the voice settings.
  * Its silence about those is not a wish to remove them.
  *
  * Pixel art is only ever removed with its bot (or by a change asked for in the bot itself), so a copy that lacks the art
  * of a bot that has some is taken for such a copy, whatever version it says it is.
  *
  * Nothing on Claude Code's side changes a bot's add-ons, clothes, moves or play, or the PC status: only the bot does
- * (and a design's Use it, there). So for every bot these settings already have, those, and the PC status, are kept as
- * they stand whatever version the copy says it is: an older session's copy can reach here through the shared store
+ * (and a design's Use it, there). So for every bot these settings already have, those, the PC status, the voice settings
+ * and the Talk live key are kept as they stand whatever version the copy says it is (Claude Code's side changes the voice
+ * settings and the Talk live key through the apply route's own settings change, never through a whole copy): an older
+ * session's copy can reach here through the shared store
  * marked as the current version. The one exception is settings that have never taken a change (revision 0: the
  * runtime started without its file), which hold nothing of the person's yet and are filled from the copy.
  */
@@ -738,9 +771,15 @@ export const keepWhatACopyCannotHold = (incoming, current) => {
   return {
     ...c,
     profiles,
-    ...(isOld ? { hotkey: { ...keys, summarize: keys.summarize ?? current.hotkey.summarize, terminal: keys.terminal ?? current.hotkey.terminal } } : {}),
+    hotkey: {
+      ...keys,
+      talkLive: keepOwn || keys.talkLive === undefined ? current.hotkey.talkLive : keys.talkLive,
+      ...(isOld ? { summarize: keys.summarize ?? current.hotkey.summarize, terminal: keys.terminal ?? current.hotkey.terminal } : {}),
+    },
     // Nor the PC status; a copy that has none at all says nothing about it either.
     ...(keepOwn || !isRec(c.status) ? { status: current.status } : {}),
+    // Nor the voice settings, on the same terms as the PC status.
+    ...(keepOwn || !isRec(c.voice) ? { voice: current.voice } : {}),
   }
 }
 
@@ -1165,7 +1204,29 @@ export const patchProfile = (config, id, patch) => {
   }
 }
 
-const SETTINGS_KEYS = ['sound', 'notifications', 'startup', 'display', 'hotkey', 'computer', 'live', 'assistant', 'status', 'onboarded', 'visible']
+const SETTINGS_KEYS = ['sound', 'notifications', 'startup', 'display', 'hotkey', 'computer', 'live', 'assistant', 'status', 'voice', 'onboarded', 'visible']
+
+/** Why a change to Gemini and the helpers cannot be made, or null. These sentences are the ones /mini-bot set gives (fields.ts says the same). */
+const checkVoice = patch => {
+  const v = rec(patch)
+  const extra = extraKey(v, ['quickChat', 'headphones', 'voiceId', 'headsUpMinutes', 'headsUpSay', 'briefing', 'briefingSay', 'focusMinutes'])
+  if (extra !== undefined) return `Unknown setting "voice.${quoted(extra)}".`
+  for (const [key, label] of [['quickChat', 'Quick chat by Gemini'], ['headphones', 'Headphones'], ['voiceId', 'Voice ID'], ['headsUpSay', 'Say the heads-up aloud'], ['briefingSay', 'Say the briefing aloud']]) {
+    if (key in v && typeof v[key] !== 'boolean') return `${label} is on or off.`
+  }
+  for (const [key, [min, max], label] of [['headsUpMinutes', HEADS_UP_RANGE, 'Heads-up minutes'], ['focusMinutes', FOCUS_RANGE, 'Focus minutes']]) {
+    if (key in v && !whole(v[key], min, max)) return `${label} is a whole number from ${min} to ${max}.`
+  }
+  if ('briefing' in v) {
+    if (!isRec(v.briefing)) return 'The briefing is { "days": "weekdays", "time": "08:00" }.'
+    const b = v.briefing
+    const wrong = extraKey(b, ['days', 'time'])
+    if (wrong !== undefined) return `Unknown setting "voice.briefing.${quoted(wrong)}".`
+    if ('days' in b && !BRIEFING_DAYS.includes(b.days)) return `Briefing days is one of: ${BRIEFING_DAYS.join(', ')}.`
+    if ('time' in b && !(typeof b.time === 'string' && TIME_OF_DAY.test(b.time))) return 'The briefing time is a time of day written HH:MM on a 24-hour clock, such as 08:00.'
+  }
+  return null
+}
 
 /** Why a change to the PC status cannot be made, or null. */
 const checkStatus = patch => {
@@ -1181,6 +1242,7 @@ const HOTKEY_LABELS = {
   look: 'the key that shows Claude your window',
   summarize: 'the key that summarizes the page in front',
   terminal: "the key that opens Claude Code's own window",
+  talkLive: 'the Talk live key',
 }
 
 /** Why changed shortcuts cannot be used, or null. No two of them may be the same key, and none may be the key that stops computer control. */
@@ -1244,7 +1306,7 @@ export const patchSettings = (config, patch) => {
   const p = rec(patch)
   const extra = Object.keys(p).find(k => !SETTINGS_KEYS.includes(k))
   if (extra) return { error: `Unknown setting "${extra}".` }
-  const bad = checkHotkeys(config, p.hotkey) ?? checkComputer(config, p.computer) ?? checkLive(p.live) ?? checkAssistant(p.assistant) ?? checkStatus(p.status)
+  const bad = checkHotkeys(config, p.hotkey) ?? checkComputer(config, p.computer) ?? checkLive(p.live) ?? checkAssistant(p.assistant) ?? checkStatus(p.status) ?? checkVoice(p.voice)
   if (bad) return { error: bad }
   const merged = {
     ...config,
@@ -1259,6 +1321,7 @@ export const patchSettings = (config, patch) => {
     live: { ...config.live, ...rec(p.live) },
     assistant: { ...config.assistant, ...rec(p.assistant) },
     status: { ...config.status, ...rec(p.status) },
+    voice: { ...config.voice, ...rec(p.voice), briefing: { ...config.voice.briefing, ...rec(rec(p.voice).briefing) } },
   }
   return { config: normalizeConfig(merged), message: 'Settings updated.' }
 }

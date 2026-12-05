@@ -17,6 +17,10 @@ export declare const DEFAULT_TALK_KEY: 'Ctrl+Alt+Space'
 export declare const DEFAULT_LOOK_KEY: 'Ctrl+Alt+Q'
 export declare const DEFAULT_SUMMARIZE_KEY: 'Ctrl+Alt+P'
 export declare const DEFAULT_TERMINAL_KEY: 'Ctrl+Alt+T'
+export declare const DEFAULT_TALK_LIVE_KEY: 'off'
+export declare const BRIEFING_DAYS: readonly ['off', 'daily', 'weekdays']
+export declare const HEADS_UP_RANGE: readonly [number, number]
+export declare const FOCUS_RANGE: readonly [number, number]
 export declare const CUSTOM_AVATAR: 'custom'
 export declare const SPRITE_SIZE_RANGE: readonly [number, number]
 export declare const SPRITE_STATES: readonly ['idle', 'blink', 'listening', 'thinking', 'working', 'done', 'error']
@@ -26,7 +30,7 @@ export declare const SPEAK_MODES: readonly ['spoken', 'always', 'off']
 export declare const VOICE_RATE_RANGE: readonly [number, number]
 export declare const SESSION_PERMISSIONS: readonly ['auto', 'acceptEdits', 'manual']
 export declare const ACCENTS: readonly ['claude', 'blue', 'green', 'pink', 'orange', 'purple']
-export declare const CONFIG_VERSION: 5
+export declare const CONFIG_VERSION: 6
 export declare const THEMES: readonly ['dark', 'light']
 export declare const PANEL_WIDTH_RANGE: readonly [number, number]
 export declare const PANEL_REPLY_RANGE: readonly [number, number]
@@ -90,6 +94,7 @@ export type SpeakMode = (typeof SPEAK_MODES)[number]
 export type SessionPermissions = (typeof SESSION_PERMISSIONS)[number]
 export type Accent = (typeof ACCENTS)[number] | HexColor
 export type Theme = (typeof THEMES)[number]
+export type BriefingDays = (typeof BRIEFING_DAYS)[number]
 
 export type Position = { anchor: Anchor } | { anchor: 'custom'; x: number; y: number }
 
@@ -133,6 +138,21 @@ export type BuiltinMove = { id: string; name: string; clip?: Clip; habit: Habit 
 export type Play = { on: boolean; often: Often; off: string[] }
 /** The PC's status: the strip beside the bot, and reacting to what the PC reports. */
 export type Status = { strip: boolean; react: boolean }
+/**
+ * Gemini and the helpers. Quick chat sends what is typed in the bot to Gemini first and behaves as off until Gemini is allowed (the `gemini` trust).
+ * `headsUpMinutes` is how long before a meeting (0 is never), `briefing.time` is "HH:MM" on a 24-hour clock, `focusMinutes` the default focus length.
+ * The Gemini key, the calendar link and the voiceprint are never settings.
+ */
+export type Voice = {
+  quickChat: boolean
+  headphones: boolean
+  voiceId: boolean
+  headsUpMinutes: number
+  headsUpSay: boolean
+  briefing: { days: BriefingDays; time: string }
+  briefingSay: boolean
+  focusMinutes: number
+}
 /** The look the runtime reports with its state, ready to draw. Only Clawd wears add-ons. */
 export type Look = { avatar: Avatar; skin: HexColor; sprite?: Sprite; worn: Addon[] }
 
@@ -161,7 +181,7 @@ export type Profile = {
 }
 
 export type Config = {
-  version: 5
+  version: 6
   revision: number
   activeProfileId: string
   profiles: Profile[]
@@ -171,8 +191,8 @@ export type Config = {
   notifications: { enabled: boolean; onTurnComplete: boolean; onAccessChange: boolean }
   startup: { mode: StartupMode; stopWithSession: boolean }
   display: { modelLabel: ModelLabel }
-  /** Shortcuts that work from any program, written like "Ctrl+Alt+M", or "off": hide and show the bot, talk, show Claude the window in front, summarize the page in front, open Claude Code's own window. */
-  hotkey: { toggle: string; talk: string; look: string; summarize: string; terminal: string }
+  /** Shortcuts that work from any program, written like "Ctrl+Alt+M", or "off": hide and show the bot, talk, show Claude the window in front, summarize the page in front, open Claude Code's own window, talk live to Gemini ("off" by default). */
+  hotkey: { toggle: string; talk: string; look: string; summarize: string; terminal: string; talkLive: string }
   /** Live talking: when replies are said aloud, listening on after a reply, checking what was heard before it goes, the Windows voice (empty for its default) and speed. */
   live: { speak: SpeakMode; followUp: boolean; review: boolean; voice: string; rate: number }
   /** Mini's own Claude Code session: whether the companion keeps one running, whether the person has been offered it, its model (empty for the default) and permission mode. */
@@ -181,6 +201,8 @@ export type Config = {
   computer: { level: ControlLevel; stopKey: string; blockedApps: string[]; maxActions: number; maxMinutes: number }
   /** Show PC status (the strip, off by default) and React to my PC (on by default). */
   status: Status
+  /** Gemini and the helpers. */
+  voice: Voice
   wasRunning: boolean
 }
 
@@ -210,6 +232,7 @@ export type SettingsPatch = {
   live?: Partial<Config['live']>
   assistant?: Partial<Config['assistant']>
   status?: Partial<Status>
+  voice?: Partial<Omit<Voice, 'briefing'>> & { briefing?: Partial<Voice['briefing']> }
   onboarded?: boolean
   visible?: boolean
 }

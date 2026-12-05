@@ -498,18 +498,28 @@ test('an older copy that went through the shared store, and so says it is curren
   current = ok(adoptMove(current, move.profileId, move.move))
   current = ok(applyOp(current, { op: 'switch-move', id: 'nap', on: false }))
   current = ok(applyOp(current, { op: 'settings', patch: { status: { strip: true, react: false } } }))
+  current = ok(applyOp(current, { op: 'settings', patch: { voice: { quickChat: true, focusMinutes: 50, briefing: { days: 'weekdays', time: '07:30' } }, hotkey: { talkLive: 'ctrl+alt+g' } } }))
   // The runtime's settings, after the changes it took.
   current = { ...current, revision: 9 }
   // An older session writes the shared store back as version 4, without what is new; a newer session reads the store
-  // (which fills in the defaults and says version 5) and pushes the whole copy with its next typed change.
-  const { status: _status, ...rest } = current
-  const v4copy = { ...rest, version: 4, profiles: current.profiles.map(({ addons: _a, wearing: _w, moves: _m, play: _p, ...p }) => p) }
+  // (which fills in the defaults and says version 6) and pushes the whole copy with its next typed change.
+  const { status: _status, voice: _voice, ...rest } = current
+  const { talkLive: _talkLive, ...oldKeys } = current.hotkey
+  const v4copy = { ...rest, hotkey: oldKeys, version: 4, profiles: current.profiles.map(({ addons: _a, wearing: _w, moves: _m, play: _p, ...p }) => p) }
   const stored = normalizeConfig(v4copy)
-  expect([stored.version, stored.profiles[0]!.moves.length, stored.status.strip]).toEqual([5, 0, false])
+  expect([stored.version, stored.profiles[0]!.moves.length, stored.status.strip]).toEqual([6, 0, false])
+  // It now carries the defaults for the voice settings and the Talk live key, and says it is current.
+  expect([stored.voice.quickChat, stored.voice.focusMinutes, stored.hotkey.talkLive]).toEqual([false, 25, 'off'])
   const pushed = normalizeConfig(keepWhatACopyCannotHold({ ...stored, profiles: stored.profiles.map(p => ({ ...p, appearance: { ...p.appearance, size: 'large' } })) }, current))
   expect(pushed.profiles[0]).toMatchObject({ wearing: { head: 'my-pirate-hat' }, play: { off: ['nap'] }, appearance: { size: 'large' } })
   expect([pushed.profiles[0]!.addons.length, pushed.profiles[0]!.moves.map(m => m.name)]).toEqual([1, ['Moonwalk']])
   expect(pushed.status).toEqual({ strip: true, react: false })
+  // The voice settings and the Talk live key are kept the same way: a copy that went through the shared store says nothing about them.
+  expect(pushed.voice).toEqual({ ...normalizeConfig(undefined).voice, quickChat: true, focusMinutes: 50, briefing: { days: 'weekdays', time: '07:30' } })
+  expect(pushed.hotkey.talkLive).toBe('Ctrl+Alt+G')
+  // Settings that never took a change are filled from the copy.
+  const never = normalizeConfig(keepWhatACopyCannotHold({ ...current, revision: 0 }, normalizeConfig(undefined)))
+  expect([never.voice.quickChat, never.hotkey.talkLive]).toEqual([true, 'Ctrl+Alt+G'])
   // A bot the copy adds is added, and one it leaves out is deleted.
   const added = ok(applyOp(stored, { op: 'create', name: 'Second' }))
   expect(normalizeConfig(keepWhatACopyCannotHold(added, current)).profiles.map(p => p.name)).toEqual(['Mini', 'Second'])

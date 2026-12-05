@@ -8,7 +8,7 @@ import { isRuntimeOutdated } from './bridge'
 import { connect, getState, request } from './client'
 import { controlLog, stopControl } from './computer'
 import { loadConfig } from './config'
-import { commit, startRuntime, stopRuntime } from './lifecycle'
+import { commit, commitField, startRuntime, stopRuntime } from './lifecycle'
 import { mainMenu } from './menu'
 import { describeAccess, grantAccess, parseKind, revokeAccess, revokeAll } from './permissions'
 import { permissionsMenu } from './permissions-menu'
@@ -130,7 +130,8 @@ async function setField($: Engine, args: string[]): Promise<string> {
   const config = await loadConfig($)
   const applied = field.apply(config, config.activeProfileId, value)
   if ('error' in applied) return applied.error
-  await commit($, applied.config)
+  const refused = await commitField($, field, applied)
+  if (refused) return refused
   return `${field.label} is now ${currentValue(field, applied.config)}.`
 }
 

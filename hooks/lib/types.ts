@@ -15,6 +15,10 @@ export {
   hexColor,
   DEFAULT_SUMMARIZE_KEY,
   DEFAULT_TERMINAL_KEY,
+  DEFAULT_TALK_LIVE_KEY,
+  BRIEFING_DAYS,
+  HEADS_UP_RANGE,
+  FOCUS_RANGE,
   MAX_SPRITE_COLORS,
   MAX_SPRITE_FRAMES,
   SPRITE_SIZE_RANGE,
@@ -79,6 +83,7 @@ export type {
   AddonSlot,
   Anchor,
   Avatar,
+  BriefingDays,
   BuiltinMove,
   Clip,
   ClipStep,
@@ -107,6 +112,7 @@ export type {
   StartupMode,
   Theme,
   Tone,
+  Voice,
 } from '../../shared/config.mjs'
 
 export const KINDS = ['screen', 'microphone', 'computer'] as const
@@ -132,7 +138,9 @@ export type RuntimeState = {
   permissions: Record<Kind, Access>
   indicator: { visible: boolean; kinds: Kind[]; standby?: boolean }
   /** What the person allowed for good, in the bot (absent from a companion that predates it). */
-  trust?: { listen: boolean; full: boolean; mic: boolean }
+  trust?: { listen: boolean; full: boolean; mic: boolean; gemini?: boolean }
+  /** Whether Quick chat is really on: chosen, and Google's Gemini allowed (absent from a companion older than version 10). */
+  quickChatOn?: boolean
   /** Mini's own Claude Code session (absent from a companion that predates it). */
   assistant?: { status: 'off' | 'starting' | 'running' | 'needs-you' | 'failed'; wanted: boolean; pid: number | null; sessionId: string | null; note: string; home: string; startsWithPc: boolean }
   /** The Claude Code sessions connected now, and which one the bot talks to. */
@@ -154,7 +162,7 @@ export type RuntimeState = {
   }
   /** Whether Windows gave the overlay the hide/show shortcut now chosen; null until the overlay says (or for a companion that predates it). */
   hotkey?: { combo: string; ok: boolean } | null
-  /** The same for the other shortcuts, by name (talk, look, summarize, terminal), once the overlay has said. */
+  /** The same for the other shortcuts, by name (talk, look, summarize, terminal, talkLive), once the overlay has said. */
   keys?: Record<string, { combo: string; ok: boolean }>
   /** The bot's look, ready to draw, with the art of what it wears (absent from a companion that predates it). */
   look?: Look
