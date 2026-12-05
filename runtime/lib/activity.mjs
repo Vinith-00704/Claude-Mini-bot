@@ -13,6 +13,8 @@ export const OUTCOMES = ['done', 'not checked', 'failed', 'waiting for you', 're
 // A finished or failed turn settles back to idle on its own, so the bot does
 // not look busy for ever. The response preview stays until the next prompt.
 const SETTLE_MS = 10_000
+// The phases in which Claude is busy with a turn.
+const BUSY = ['sending', 'thinking', 'working']
 const MAX_DETAIL = 120
 const MAX_PREVIEW = 20000
 
@@ -30,6 +32,9 @@ export class Activity {
   #preview = null
   // The prompt the last report named (the runtime's own reports name none and leave it as it was).
   #turnId = null
+  // Claude's own side of it, for the router (router.mjs): the phase of Claude's last report and when its last turn ended.
+  // Gemini's turns (`by: 'gemini'`) leave it as it is.
+  #claude = { phase: 'idle', endedAt: 0 }
 
   constructor({ now = Date.now } = {}) {
     this.#now = now
@@ -37,14 +42,23 @@ export class Activity {
 
   /**
    * `preview` is `{ text, isError }` for a turn the bot started; `undefined` leaves it, `null` clears it.
+   * `by` says who this report is about: 'claude' (every report from Claude Code, and the runtime's own) or 'gemini' (a Quick chat
+   * turn, set by the router alone). The preview carries who wrote it (`preview.by`): the report's `by`, unless the preview itself
+   * says 'gemini' (Gemini's line shown while a hand-off to Claude is on its way).
    * `partial` marks a reply still being written: it is shown as it grows, and nothing acts on it until the whole one comes.
    * `outcome` is how the last Mini tool went (one of OUTCOMES), or null; a report that leaves it out keeps it until a new
    * prompt starts (phase 'sending', a new prompt id, or a turn that begins after another has ended), so it is still there
    * beside the final reply.
    */
-  set({ phase, id = null, detail = '', source = 'claude', preview, outcome } = {}) {
+  set({ phase, id = null, detail = '', source = 'claude', preview, outcome, by = 'claude' } = {}) {
     if (!PHASES.includes(phase)) throw fail(400, `phase is one of: ${PHASES.join(', ')}`)
     checkOutcome(outcome)
+    const who = by === 'gemini' ? 'gemini' : 'claude'
+    if (who === 'claude') {
+      const wasBusy = BUSY.includes(this.#claude.phase)
+      const ended = phase === 'completed' || phase === 'error' || (phase === 'idle' && wasBusy)
+      this.#claude = { phase, endedAt: ended ? this.#now() : this.#claude.endedAt }
+    }
     const nextId = typeof id === 'string' ? id.slice(0, 64) : null
     const newPrompt = phase === 'sending' || (nextId !== null && nextId !== this.#turnId) || (phase === 'thinking' && this.#current.phase !== 'thinking' && this.#current.phase !== 'working')
     if (nextId !== null) this.#turnId = nextId
@@ -58,8 +72,19 @@ export class Activity {
     }
     if (preview === null) this.#preview = null
     else if (preview !== undefined) {
-      this.#preview = { text: String(preview.text ?? '').slice(0, MAX_PREVIEW), isError: preview.isError === true, id: this.#current.id, ...(preview.partial === true ? { partial: true } : {}) }
+      this.#preview = {
+        text: String(preview.text ?? '').slice(0, MAX_PREVIEW),
+        isError: preview.isError === true,
+        id: this.#current.id,
+        ...(preview.partial === true ? { partial: true } : {}),
+        by: preview.by === 'gemini' || who === 'gemini' ? 'gemini' : 'claude',
+      }
     }
+  }
+
+  /** Claude's side alone: whether it is busy with a turn now, and when its last turn ended (0: none since the start). */
+  claude() {
+    return { busy: BUSY.includes(this.#claude.phase), endedAt: this.#claude.endedAt }
   }
 
   snapshot() {

@@ -366,9 +366,9 @@ test('the new shortcuts are settings like the others, and the overlay says wheth
 test('a reply still being written is marked so, and the whole one takes its place', async () => {
   await claim()
   await api('POST', '/v1/activity', { phase: 'thinking', id: 'p1', source: 'bot', preview: { text: 'The report says', isError: false, partial: true }, session: 's1' })
-  assert.deepEqual((await state()).activity.preview, { text: 'The report says', isError: false, id: 'p1', partial: true })
+  assert.deepEqual((await state()).activity.preview, { text: 'The report says', isError: false, id: 'p1', partial: true, by: 'claude' })
   await api('POST', '/v1/activity', { phase: 'completed', id: 'p1', source: 'bot', preview: { text: 'The report says revenue grew.', isError: false }, session: 's1' })
-  assert.deepEqual((await state()).activity.preview, { text: 'The report says revenue grew.', isError: false, id: 'p1' })
+  assert.deepEqual((await state()).activity.preview, { text: 'The report says revenue grew.', isError: false, id: 'p1', by: 'claude' })
 })
 
 test('pages kept for summaries are in the companion\'s own folder, which it tells the overlay', async () => {

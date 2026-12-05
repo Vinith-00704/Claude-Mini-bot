@@ -9,6 +9,8 @@
 // Several Claude Code sessions can be connected at once, and a prompt goes to one
 // of them: the session the person chose, else the terminal they are working in
 // (one that has been in use lately), else Mini's own session in the background.
+// A prompt marked `only: 'main'` (a request Gemini handed over, see router.mjs) goes to Mini's own session alone,
+// whichever session the bot talks to; it is never handed to a terminal.
 
 import { randomUUID } from 'node:crypto'
 
@@ -25,6 +27,10 @@ const TERMINAL_IN_USE_MS = 30 * 60 * 1000
 const MAX_NAME = 60
 // Long enough that a PC waking from sleep does not make every terminal look newly in use.
 const FORGET_AFTER_MS = 24 * 60 * 60 * 1000
+// How many of the prompts handed to Mini's own session alone are remembered, so its reports about them reach the bot.
+const MAIN_IDS_KEEP = 20
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const SWITCH_ON_SESSION = 'Switch on my Claude session so I can hand things over.'
 
 const fail = (status, error) => Object.assign(new Error(error), { status })
 
@@ -45,17 +51,21 @@ export class Prompts {
   #bridges = new Map()
   #pinned = null
   #abortAsked = false
+  #mainWanted
+  #mainIds = []
 
   /**
    * `checkImage(path)` answers whether a path is an image this companion made (a screenshot it saved);
    * `checkPath(path)` whether a path is a real file or folder: 'file', 'folder' or null;
-   * `canWait()` whether a prompt may wait for a session that is on its way (Mini's own).
+   * `canWait()` whether a prompt may wait for a session that is on its way (Mini's own);
+   * `mainWanted()` whether the person has Mini's own session switched on (`assistant.session`).
    */
-  constructor({ now = Date.now, checkImage = () => false, checkPath = () => null, canWait = () => false } = {}) {
+  constructor({ now = Date.now, checkImage = () => false, checkPath = () => null, canWait = () => false, mainWanted = () => false } = {}) {
     this.#now = now
     this.#checkImage = checkImage
     this.#checkPath = checkPath
     this.#canWait = canWait
+    this.#mainWanted = mainWanted
   }
 
   get isBridgeAlive() {
@@ -127,14 +137,20 @@ export class Prompts {
     return this.#queue.length
   }
 
-  enqueue({ text, source, attachments } = {}) {
+  /**
+   * Queues a prompt. `only: 'main'` keeps it for Mini's own session (refused with a 409, and nothing queued, while that session is
+   * switched off). `id` is the runtime's own choice of id (a UUID), so a message the router answered first keeps its id.
+   */
+  enqueue({ text, source, attachments, only, id } = {}) {
+    const forMain = only === 'main'
+    if (forMain && !this.#mainWanted()) throw fail(409, SWITCH_ON_SESSION)
     const clean = typeof text === 'string' ? text.trim() : ''
     const images = this.#attachments(attachments)
     if (clean === '' && images.length === 0) throw fail(400, 'Type something to send.')
     if (clean.length > MAX_PROMPT) throw fail(413, `Prompts are ${MAX_PROMPT} characters at most.`)
     if (this.#alive().length === 0 && !this.isBridgeAlive && !this.#canWait()) throw fail(503, 'Claude Code is not connected. Open a Claude Code session with the Mini Bot mod loaded, or run /mini-bot assistant on for one in the background.')
     if (this.#queue.length >= MAX_QUEUED) throw fail(429, 'Too many prompts are waiting. Let Claude Code catch up.')
-    const item = { id: randomUUID(), text: clean, source: source === 'voice' || source === 'routine' ? source : 'text', attachments: images, at: this.#now() }
+    const item = { id: typeof id === 'string' && UUID.test(id) ? id : randomUUID(), text: clean, source: source === 'voice' || source === 'routine' ? source : 'text', attachments: images, at: this.#now(), ...(forMain ? { only: 'main' } : {}) }
     this.#queue.push(item)
     return item
   }
@@ -181,11 +197,21 @@ export class Prompts {
       lastActive: known?.lastActive ?? now,
     })
     for (const [key, b] of this.#bridges) if (now - b.lastSeen > FORGET_AFTER_MS) this.#bridges.delete(key)
-    if (this.target()?.id !== id) return { prompts: [], abort: false }
-    const prompts = this.#queue
-    const abort = this.#abortAsked
-    this.#queue = []
-    this.#abortAsked = false
+    const isTarget = this.target()?.id === id
+    const isMain = this.#bridges.get(id).role === 'main'
+    // Mini's own session takes what is for it alone even when the bot talks to another session; nothing else changes hands then.
+    if (!isTarget && !(isMain && this.#queue.some(p => p.only === 'main'))) return { prompts: [], abort: false }
+    const prompts = this.#queue.filter(p => (p.only === 'main' ? isMain : isTarget))
+    this.#queue = this.#queue.filter(p => !prompts.includes(p))
+    for (const p of prompts) if (p.only === 'main') this.#mainIds = [...this.#mainIds, p.id].slice(-MAIN_IDS_KEEP)
+    const abort = isTarget && this.#abortAsked
+    if (isTarget) this.#abortAsked = false
     return { prompts, abort }
+  }
+
+  /** Whether a report comes from Mini's own session about a prompt handed to it alone (shown in the bot whatever the target). */
+  isMainReport(session, id) {
+    if (typeof session !== 'string' || typeof id !== 'string' || !this.#mainIds.includes(id)) return false
+    return this.#bridges.get(session)?.role === 'main'
   }
 }

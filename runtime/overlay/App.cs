@@ -885,9 +885,16 @@ namespace MiniBot
             if (panel.Visible) panel.Hide();
         }
 
-        void Send(string text, string source)
+        void Send(string text, string source) { Send(text, source, false); }
+
+        /// <summary>
+        /// `claudeOnly`: the prompt is for Claude and never for Quick chat (everything the bot writes itself, and what was
+        /// spoken). Only what the person typed in the panel's own box may go to Gemini first.
+        /// </summary>
+        void Send(string text, string source, bool claudeOnly)
         {
             var body = new Dictionary<string, object> { { "text", text }, { "source", source } };
+            if (claudeOnly) body["claudeOnly"] = true;
             if (attached.Count > 0) body["attachments"] = attached.Select(AttachmentBody).ToArray();
             bool ok = Try(delegate
             {
@@ -917,7 +924,8 @@ namespace MiniBot
         /// </summary>
         bool SendRequest(string text)
         {
-            var body = new Dictionary<string, object> { { "text", text }, { "source", "text" } };
+            // Written for Claude (Teach, Customize): never through Quick chat.
+            var body = new Dictionary<string, object> { { "text", text }, { "source", "text" }, { "claudeOnly", true } };
             if (!Try(delegate { lastPromptId = Json.Str(api.Post("/v1/prompts", body), "id"); })) return false;
             localError = null;
             lastPrompt = text;
@@ -1880,7 +1888,7 @@ namespace MiniBot
                 return;
             }
             OpenPanelForTalk();
-            Send(text, "voice");
+            Send(text, "voice", true);
         }
 
         /// <summary>A reply has come. It is said aloud if the person wants that, and after it the bot goes on listening for a moment.</summary>
@@ -2104,7 +2112,7 @@ namespace MiniBot
                 if (AttachWindowPicture(handle > 0 ? new IntPtr(handle) : IntPtr.Zero))
                 {
                     if (bot.Visible && !panel.Visible) OpenPanelForTalk();
-                    Send("Summarize what this window shows. Its words could not be read, so this is a picture of the part that is on the screen: say that it may not be the whole page.", source);
+                    Send("Summarize what this window shows. Its words could not be read, so this is a picture of the part that is on the screen: say that it may not be the whole page.", source, true);
                     return;
                 }
             }

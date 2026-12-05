@@ -19,11 +19,13 @@ import { Cards } from './cards.mjs'
 import { Commands } from './commands.mjs'
 import { Computer } from './computer.mjs'
 import { Focus, FOCUS_OFF, FOCUS_OVER } from './focus.mjs'
+import { createGemini } from './gemini.mjs'
 import { Keeper } from './keeper.mjs'
 import { Permissions } from './permissions.mjs'
 import { platformFor } from './platform.mjs'
 import { Prompts } from './prompts.mjs'
 import { Routines } from './routines.mjs'
+import { createRouter, TALK_NEEDS_YES } from './router.mjs'
 import { Secrets } from './secrets.mjs'
 import { Session } from './session.mjs'
 import { parseDue, Todos } from './todos.mjs'
@@ -156,7 +158,8 @@ const openHubShell = exe => {
 // permission questions, starting with the PC, what the Windows overlay is asked to do, and Mini Hub's notice.
 const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/']
 // Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's, and so are the to-do list, the calendar and focus mode.
-const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove', 'GET /v1/calendar', 'POST /v1/calendar/link', 'POST /v1/calendar/link/remove', 'POST /v1/focus/start', 'POST /v1/focus/stop'])
+// Gemini's key and its live talk are the PC's alone too.
+const PC_ONLY_ROUTES = new Set(['POST /v1/gemini/key', 'POST /v1/gemini/key/remove', 'POST /v1/gemini/check', 'POST /v1/live/token', 'POST /v1/live/turn', 'POST /v1/live/end', 'POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove', 'GET /v1/calendar', 'POST /v1/calendar/link', 'POST /v1/calendar/link/remove', 'POST /v1/focus/start', 'POST /v1/focus/stop'])
 const isPcOnly = (method, path) => PC_ONLY_ROUTES.has(`${method} ${path}`) || PC_ONLY_PREFIXES.some(prefix => path.startsWith(prefix))
 const NONCE = /^[0-9a-f]{32,128}$/
 
@@ -190,8 +193,13 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const overlayKey = givenOverlayKey ?? newToken()
   const permissions = new Permissions({ now })
   const trust = new Trust({ file: join(dataDir, 'trust.json') })
-  // The Gemini key, the calendar link and the voiceprint, encrypted for this Windows user. Nothing uses it yet; on the phone it refuses every call.
+  // The Gemini key, the calendar link and the voiceprint, encrypted for this Windows user. On the phone it refuses every call.
   const secrets = new Secrets({ dir: dataDir, phone: platform.phone })
+  // Google's Gemini, for talking only. Its address is Google's; `MINI_BOT_GEMINI_URL` (never the settings) points it at a
+  // practice server instead. Only model names are kept in gemini.json; the key stays in `secrets`.
+  const gemini = createGemini({ secrets, baseUrl: process.env.MINI_BOT_GEMINI_URL || undefined, now, file: join(dataDir, 'gemini.json') })
+  // A live talk the overlay has opened (a token was handed out and it has not ended). Kept in memory only.
+  let liveTalk = null
   const cards = new Cards({ now })
   // The calendar, read through the link kept in `secrets` (the one place the link lives).
   const calendar = new Calendar({ secrets, now })
@@ -228,7 +236,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   }
   // Built below the configuration it reads, at its first use.
   let keeper = null
-  const prompts = new Prompts({ now, checkImage: isScreenshot, checkPath: kindOfPath, canWait: () => keeper.isWanted })
+  const prompts = new Prompts({ now, checkImage: isScreenshot, checkPath: kindOfPath, canWait: () => keeper.isWanted, mainWanted: () => config.assistant.session })
   const routines = new Routines({ file: join(dataDir, 'routines.json'), now })
   // The last ten changes Mini made to itself, each with what takes it back. Kept on disk; on the phone nothing is noted.
   const undo = new Undo({ file: join(dataDir, 'undo.json'), now })
@@ -344,11 +352,17 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
    */
   const quickChatOn = () => config.voice.quickChat && trust.get('gemini')
 
+  /** A live talk is over: nothing more is accepted from it until the overlay opens another. */
+  const endLive = () => {
+    liveTalk = null
+  }
+
   /** Taking one back needs nothing, and takes effect at once. Anything live through Gemini reads `trust.get('gemini')` and ends with it. */
   const dropTrust = kind => {
     if (trust.get(kind)) noteForUndo(cannotUndoEntry())
     trust.set(kind, false)
     if (kind === 'listen') voice.stop()
+    if (kind === 'gemini') endLive()
     if (kind === 'full' && computer.snapshot().status !== 'off') computer.stop({ reason: 'full access was turned off' })
   }
 
@@ -530,6 +544,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     requests: { ...requests },
     // Only whether focus is on and when it ends (null: until stopped); what it holds is not shown.
     focus: focus.snapshot(),
+    // Only whether a key is kept and the names of the models Check chose: never the key.
+    gemini: gemini.snapshot(),
   })
   // A focus whose time has run out ends before anything reads it.
   const state = () => (focus.tick(), buildState())
@@ -553,6 +569,64 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const added = routine => {
     noteForUndo(routineAddedEntry(routine))
     return routine
+  }
+
+  /** A message for Claude, sent as the bot always has: to the session it talks to, waking Mini's own when none is there. */
+  const toClaude = ({ text, source, attachments, id }) => {
+    const item = prompts.enqueue({ text, source, attachments, id })
+    const waking = prompts.target() === null
+    activity.set({ phase: 'sending', id: item.id, detail: waking ? 'Waking up Claude Code' : 'Sending to Claude Code', source: 'bot', preview: null })
+    if (waking) void keeper.ensure()
+    return item
+  }
+
+  /** A request Gemini handed over: the person's own words, for Mini's own session alone (refused while it is switched off). */
+  const toMain = ({ text, source, id }) => {
+    const item = prompts.enqueue({ text, source, only: 'main', id })
+    const waking = !prompts.isMainAlive
+    activity.set({ phase: 'sending', id: item.id, detail: waking ? 'Waking up Claude Code' : 'Sending to Claude Code', source: 'bot', preview: null })
+    if (waking) void keeper.ensure()
+    return item
+  }
+
+  /** Takes back the newest change in the undo journal: { undone: its label } or { refused: why }. */
+  const undoLast = async () => {
+    const item = undo.pop()
+    if (!item) return { refused: NOTHING_TO_UNDO }
+    let outcome
+    try {
+      outcome = undoers[item.kind] ? await undoers[item.kind](item.inverse) : { refused: "I can't undo that one." }
+    } catch (error) {
+      outcome = { refused: error.status ? error.message : "I couldn't undo that." }
+    }
+    return 'refused' in outcome ? { refused: outcome.refused } : { undone: item.label }
+  }
+
+  // Who answers a message, Gemini or Claude (router.mjs), and the tools Gemini may use.
+  const router = createRouter({
+    gemini,
+    prompts,
+    activity,
+    config: () => config,
+    quickChatOn,
+    trust,
+    isEnrolled: () => secrets.has('voiceprint'),
+    todos,
+    calendar,
+    focus,
+    undo: { last: () => undoLast() },
+    routines: { check: body => routines.check(body), add: checked => added(routines.add(checked)) },
+    toClaude,
+    toMain,
+    notify: text => {
+      announcement = { id: `gemini-${now()}`, text, at: now() }
+    },
+    now,
+  })
+
+  /** The live routes answer only while Gemini is allowed. */
+  const needsGeminiYes = () => {
+    if (!trust.get('gemini')) throw fail(403, TALK_NEEDS_YES)
   }
 
   // Who takes back each kind of note in the undo journal. Each answers {} when it did, or { refused: why }.
@@ -630,12 +704,10 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       return change({ op: 'settings', patch: { visible: body.visible } })
     },
     'POST /v1/overlay/position': body => change({ op: 'move', x: body.x, y: body.y }),
-    'POST /v1/prompts': body => {
-      const item = prompts.enqueue(body)
-      const waking = prompts.target() === null
-      activity.set({ phase: 'sending', id: item.id, detail: waking ? 'Waking up Claude Code' : 'Sending to Claude Code', source: 'bot', preview: null })
-      if (waking) void keeper.ensure()
-      return { id: item.id, state: state() }
+    // A message from the bot: Gemini answers it when Quick chat allows (router.mjs), else it goes to Claude as it always has.
+    'POST /v1/prompts': async body => {
+      const routed = await router.typed({ text: body.text, attachments: body.attachments, source: body.source, claudeOnly: body.claudeOnly === true })
+      return { id: routed.id, state: state() }
     },
     'POST /v1/prompts/claim': body => {
       const claimed = prompts.claim(body.bridge)
@@ -663,7 +735,11 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       checkOutcome(body.outcome)
       // A turn the person started in a terminal says that is the session they are using.
       if (typeof body.session === 'string' && body.phase === 'thinking' && body.source !== 'bot') prompts.noteActive(body.session)
-      if (prompts.isTarget(body.session)) activity.set(body)
+      // Only the runtime says a turn is Gemini's: a report from Claude Code's side is Claude's.
+      const { by: _by, ...report } = body
+      if (report.preview && typeof report.preview === 'object') report.preview = { ...report.preview, by: 'claude' }
+      // Mini's own session's reports about a request handed to it alone are shown whichever session the bot talks to.
+      if (prompts.isTarget(body.session) || prompts.isMainReport(body.session, body.id)) activity.set(report)
       return state()
     },
     // The overlay says whether the shortcut it was given is now registered.
@@ -892,15 +968,47 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     // gives back something harmless, and what it cannot give back it says so (see undo.mjs).
     'GET /v1/undo': () => ({ items: undo.list().map(({ id, label, undoable }) => ({ id, label, undoable })) }),
     'POST /v1/undo': async () => {
-      const item = undo.pop()
-      if (!item) return { ...state(), refused: NOTHING_TO_UNDO }
-      let outcome
-      try {
-        outcome = undoers[item.kind] ? await undoers[item.kind](item.inverse) : { refused: "I can't undo that one." }
-      } catch (error) {
-        outcome = { refused: error.status ? error.message : "I couldn't undo that." }
-      }
-      return 'refused' in outcome ? { ...state(), refused: outcome.refused } : { ...state(), undone: item.label }
+      const outcome = await undoLast()
+      return { ...state(), ...outcome }
+    },
+    // Gemini's key: given once by the bot's Voice page, kept encrypted, never sent back. Check lists what it can use.
+    'POST /v1/gemini/key': async (body, ctx) => {
+      fromOverlay(ctx)
+      await gemini.setKey(body.key)
+      endLive()
+      return state()
+    },
+    'POST /v1/gemini/key/remove': async (_body, ctx) => {
+      fromOverlay(ctx)
+      endLive()
+      await gemini.removeKey()
+      return state()
+    },
+    'POST /v1/gemini/check': async (_body, ctx) => {
+      fromOverlay(ctx)
+      const checked = await gemini.check()
+      return { ...checked, state: state() }
+    },
+    // A live talk: the overlay asks for what it needs to open one (a short-lived token, or the key itself when Google makes
+    // none for it), sends each tool call Gemini makes with who spoke, and says when the talk ends.
+    'POST /v1/live/token': async (_body, ctx) => {
+      fromOverlay(ctx)
+      needsGeminiYes()
+      if (!(await gemini.hasKey())) throw fail(409, 'There is no Gemini key. Add one on the Voice page.')
+      const token = await gemini.liveToken()
+      liveTalk = { since: now(), kind: token.kind }
+      return token
+    },
+    'POST /v1/live/turn': async (body, ctx) => {
+      fromOverlay(ctx)
+      needsGeminiYes()
+      if (!liveTalk) throw fail(409, 'Talk live is not on.')
+      return router.live({ speaker: body.speaker, tool: body.tool, args: body.args, transcript: body.transcript })
+    },
+    'POST /v1/live/end': (_body, ctx) => {
+      fromOverlay(ctx)
+      endLive()
+      return { ok: true }
     },
     // On the phone: where the Mini app's hands are (for the phone tools), and the runtime's proof that it holds the overlay key.
     ...(platform.phone
@@ -1000,6 +1108,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     await undo.load()
     await briefing.load()
     if (!platform.phone) await calendar.linked()
+    if (!platform.phone) await gemini.load()
     await rm(join(dataDir, OFF_FLAG), { force: true }).catch(() => {})
     // What the person allowed for good is theirs across a restart; everything else starts with nothing granted.
     if (trust.get('mic') || trust.get('listen')) permissions.grant('microphone', { confirmed: true })
@@ -1034,6 +1143,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     computer.stop({ reason: 'the companion stopped' })
     permissions.revokeAll()
     voice.stop()
+    endLive()
     cards.clear()
     await keeper.shutdown().catch(() => {})
     overlay.stop()
