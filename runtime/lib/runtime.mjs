@@ -364,6 +364,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   /** A live talk is over: nothing more is accepted from it until the overlay opens another. */
   const endLive = () => {
     liveTalk = null
+    voice.endLive()
   }
 
   /** Taking one back needs nothing, and takes effect at once. Anything live through Gemini reads `trust.get('gemini')` and ends with it. */
@@ -528,7 +529,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     look: lookOf(),
     overlay: { visible: isVisible(config), driver: overlay.name, isAttached: overlay.isAttached },
     permissions: permissions.snapshot(),
-    indicator: indicatorFor(permissions, voice.snapshot().state === 'standby'),
+    indicator: indicatorFor(permissions, voice.snapshot().state === 'standby', voice.snapshot().live),
     trust: trust.snapshot(),
     quickChatOn: quickChatOn(),
     assistant: { ...keeper.snapshot(), startsWithPc: pcStart },
@@ -759,7 +760,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     // The overlay says whether the shortcut it was given is now registered.
     'POST /v1/overlay/hotkey': body => {
       if (typeof body.combo !== 'string' || body.combo.length > 40 || typeof body.ok !== 'boolean') throw fail(400, 'combo is text and ok is true or false')
-      if (typeof body.name === 'string' && ['talk', 'look', 'summarize', 'terminal'].includes(body.name)) keyReports[body.name] = { combo: body.combo, ok: body.ok }
+      if (typeof body.name === 'string' && ['talk', 'look', 'summarize', 'terminal', 'talkLive'].includes(body.name)) keyReports[body.name] = { combo: body.combo, ok: body.ok }
       else hotkeyReport = { combo: body.combo, ok: body.ok }
       return state()
     },
@@ -775,6 +776,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     },
     'GET /v1/commands': () => commands.snapshot(),
     'POST /v1/voice': body => {
+      // Talk live is said to be on only while a talk is open (the overlay's token route opened it); off needs nothing.
+      if (body.live === true && !liveTalk) throw fail(409, 'Talk live is not on.')
       voice.set(body)
       return state()
     },
@@ -1087,6 +1090,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       trust.set('listen', false)
       voice.stop()
     }
+    // Stopping the microphone, or taking it away, ends a live talk too: the overlay sees the talk closed and lets go of it.
+    if (kind === 'microphone' && (action === 'revoke' || action === 'capture/stop')) endLive()
     endVoiceIfMicStopped()
     return state()
   }

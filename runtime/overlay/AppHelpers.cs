@@ -40,7 +40,8 @@ namespace MiniBot
             helperPalette = CurrentPalette();
             string by = Json.Str(Json.Obj(activity, "preview"), "by").ToLowerInvariant();
             string outcome = Json.Str(activity, "outcome");
-            panel.SetReplyTags(by == "gemini" ? "Gemini" : by == "claude" ? "Claude" : "", outcome == "failed" || outcome == "waiting for you" ? outcome : "");
+            // While Talk live's words are shown, their own label stays (AppTalkLive.cs).
+            if (!TalkWordsWin()) panel.SetReplyTags(by == "gemini" ? "Gemini" : by == "claude" ? "Claude" : "", outcome == "failed" || outcome == "waiting for you" ? outcome : "");
             if (todoWindow != null && !todoWindow.IsDisposed && todoWindow.Visible) todoWindow.StateSays(Json.Int(Json.Obj(st, "todos"), "open"));
         }
 
@@ -78,6 +79,7 @@ namespace MiniBot
             var avoid = new List<Rectangle>();
             if (badge.Visible) avoid.Add(badge.Bounds);
             if (pill.Visible) avoid.Add(pill.Bounds);
+            if (liveRing != null && !liveRing.IsDisposed && liveRing.Visible) avoid.Add(liveRing.Bounds);
             if (panel.Visible) avoid.Add(panel.Bounds);
             if (bubble != null && !bubble.IsDisposed && bubble.Visible) avoid.Add(bubble.Bounds);
             if (strip != null && !strip.IsDisposed && strip.Visible) avoid.Add(strip.Bounds);

@@ -93,22 +93,33 @@ export class Activity {
   }
 }
 
-/** The microphone side of the bot: whether it is listening, and the last thing it heard or why it could not. */
+/**
+ * The microphone side of the bot: whether it is listening, and the last thing it heard or why it could not. `live` is true
+ * while Talk live streams the microphone to Gemini (the overlay says so; the runtime takes it back when the talk ends), and it
+ * shows on the access indicator as the microphone in use. A report that leaves `live` out keeps it as it was.
+ */
 export class Voice {
-  #state = { state: 'idle', error: null, heard: null }
+  #state = { state: 'idle', error: null, heard: null, live: false }
 
-  set({ state, error = null, heard = null } = {}) {
+  set({ state, error = null, heard = null, live } = {}) {
     // 'standby': the microphone is on and only the bot's name is being listened for.
     if (state !== 'idle' && state !== 'listening' && state !== 'standby') throw fail(400, 'state is idle, listening or standby')
+    if (live !== undefined && typeof live !== 'boolean') throw fail(400, 'live is true or false')
     this.#state = {
       state,
       error: typeof error === 'string' ? error.slice(0, 300) : null,
       heard: typeof heard === 'string' ? heard.slice(0, 2000) : null,
+      live: live === undefined ? this.#state.live : live,
     }
   }
 
   stop() {
     this.#state = { ...this.#state, state: 'idle' }
+  }
+
+  /** Talk live is over: the indicator no longer counts the microphone for it. */
+  endLive() {
+    this.#state = { ...this.#state, live: false }
   }
 
   snapshot() {

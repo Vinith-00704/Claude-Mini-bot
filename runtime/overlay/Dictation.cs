@@ -41,6 +41,10 @@ namespace MiniBot
         public volatile bool Done;
         public volatile int Level;              // how loud the microphone is right now, 0-100
         public volatile bool Transcribing;      // Whisper is working on what was said (the microphone is already closed)
+        /// <summary>Set before StartMic: what was said is kept in memory (Speech) for voice ID, until the caller takes it.</summary>
+        public bool KeepSpeech;
+        /// <summary>The 16 kHz audio of what was said (Whisper mode with KeepSpeech only), or null. Never written anywhere by this.</summary>
+        public volatile byte[] Speech;
 
         /// <summary>True while the person holds the key to talk: it listens until they let go, pauses and all.</summary>
         public bool Held { get { return continuous; } }
@@ -175,6 +179,12 @@ namespace MiniBot
                     Done = true;
                     return;
                 }
+                if (KeepSpeech && wav.Length > 44)
+                {
+                    var pcm = new byte[wav.Length - 44];
+                    Buffer.BlockCopy(wav, 44, pcm, 0, pcm.Length);
+                    Speech = pcm;
+                }
                 Transcribing = true;
                 ThreadPool.QueueUserWorkItem(delegate { Transcribe(wav); });
                 return;
@@ -189,6 +199,7 @@ namespace MiniBot
             cancelled = true;
             Final = "";
             Partial = "";
+            Speech = null;
             if (recorder != null && recorder.Running) recorder.Stop();
             Level = 0;
             try { if (whisper != null && !whisper.HasExited) whisper.Kill(); } catch (Exception) { }
@@ -301,6 +312,7 @@ namespace MiniBot
 
         public void Dispose()
         {
+            Speech = null;
             if (recorder != null) { recorder.Dispose(); recorder = null; }
             if (engine != null)
             {

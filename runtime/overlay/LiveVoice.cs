@@ -80,6 +80,28 @@ namespace MiniBot
     }
 
     /// <summary>
+    /// The few words that end Talk live when they are the whole of what the person said in a turn (Gemini's final transcript
+    /// of it). A sentence that only contains them ("stop talking about the weather") never counts.
+    /// </summary>
+    public static class TalkLiveStop
+    {
+        static readonly HashSet<string> Words = new HashSet<string>
+        {
+            "stop talking", "switch off the mic", "switch off the microphone", "switch the mic off", "turn off the mic",
+            "turn off the microphone", "turn the mic off", "stop listening", "mute", "mute yourself", "stop talk live", "end talk live",
+        };
+
+        public static bool Is(string text)
+        {
+            string plain = Regex.Replace((text ?? "").ToLowerInvariant().Replace("'", ""), @"[^a-z0-9 ]", " ");
+            plain = Regex.Replace(plain, @"\s+", " ").Trim();
+            if (plain.StartsWith("please ")) plain = plain.Substring(7);
+            if (plain.EndsWith(" please")) plain = plain.Substring(0, plain.Length - 7);
+            return Words.Contains(plain.Trim());
+        }
+    }
+
+    /// <summary>
     /// Listens to the microphone for the bot's name. It finds stretches of speech by loudness against the room's own
     /// noise, and hands each to Whisper. Runs on its own thread; `Heard` is raised on a worker thread.
     /// </summary>
@@ -93,8 +115,14 @@ namespace MiniBot
         const int HeadChunks = 35;        // a long stretch: only this much is looked at first, so talk in the room costs little
         const int MinLevel = 6;
 
-        public event Action<string> Heard;
+        /// <summary>What was said after the name, and who said it ("owner", "other", "unsure", or "none" when no check was made).</summary>
+        public event Action<string, string> Heard;
         public event Action<string> Failed;
+        /// <summary>
+        /// Voice ID for a request said with the name (VoiceGate.Judge): given the stretch's 16 kHz audio on this worker thread,
+        /// before the audio is dropped, it says who spoke. Null: no check, as before voice ID.
+        /// </summary>
+        public volatile Func<byte[], string> Judge;
 
         /// <summary>The microphone is someone else's for now, or the PC is locked: nothing is looked at.</summary>
         public volatile bool Paused;
@@ -220,7 +248,26 @@ namespace MiniBot
             }
             string text = Dictation.Recognize(Join(stretch), hint);
             if (stopping || Paused || !WakePhrase.Match(text, name, strict, out rest)) return;
-            if (Heard != null) Heard(rest);
+            // A request said with the name is checked against the owner's voice here, while the audio is still in hand (it
+            // is not kept). The name alone needs no check: the request that follows is heard, and checked, by dictation.
+            string who = "none";
+            var judge = Judge;
+            if (judge != null && rest.Length > 0)
+            {
+                try { who = judge(Raw(stretch)) ?? "unsure"; }
+                catch (Exception) { who = "unsure"; }
+            }
+            if (stopping || Paused) return;
+            if (Heard != null) Heard(rest, who);
+        }
+
+        static byte[] Raw(List<byte[]> chunks)
+        {
+            using (var all = new MemoryStream())
+            {
+                foreach (var c in chunks) all.Write(c, 0, c.Length);
+                return all.ToArray();
+            }
         }
 
         static byte[] Join(IEnumerable<byte[]> chunks)

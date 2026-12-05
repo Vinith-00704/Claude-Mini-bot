@@ -148,7 +148,7 @@ export type RuntimeState = {
   /** How many routines there are. */
   routines?: number
   activity: { phase: Phase; id: string | null; detail: string; source: 'bot' | 'claude' }
-  voice: { state: 'idle' | 'listening' | 'standby'; error: string | null; heard: string | null }
+  voice: { state: 'idle' | 'listening' | 'standby'; error: string | null; heard: string | null; live?: boolean }
   /** What the session runs on, once it has said (absent from a companion that predates it). Ages are in milliseconds. */
   session?: { model: string; name: string; effort: string | null; ageMs: number; switched: { from: string; to: string; ageMs: number } | null } | null
   /** Computer control as the companion has it (absent from a companion that predates it). */

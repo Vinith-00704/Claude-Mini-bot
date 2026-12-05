@@ -22,14 +22,27 @@ namespace MiniBot
         readonly HttpClient http;
         readonly string baseUrl;
         readonly string overlayKey;
+        readonly string token;
 
-        public Api(string url, string token, string overlayKey)
+        public Api(string url, string token, string overlayKey) : this(url, token, overlayKey, 3) { }
+
+        Api(string url, string token, string overlayKey, int seconds)
         {
             baseUrl = url;
+            this.token = token;
             this.overlayKey = overlayKey ?? "";
             http = new HttpClient();
-            http.Timeout = TimeSpan.FromSeconds(3);
+            http.Timeout = TimeSpan.FromSeconds(seconds);
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+
+        /// <summary>
+        /// The same interface with a longer wait, for work off the window thread that the runtime may take a while over
+        /// (Talk live's token is made by asking Google; a tool may read the calendar).
+        /// </summary>
+        public Api Patient(int seconds)
+        {
+            return new Api(baseUrl, token, overlayKey, seconds);
         }
 
         public Dictionary<string, object> Get(string path)

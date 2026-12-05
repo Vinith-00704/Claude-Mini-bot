@@ -278,7 +278,9 @@ namespace MiniBot
             }
             catch (ApiException)
             {
-                if (++failures >= FailuresBeforeExit) Quit();
+                ++failures;
+                TalkLiveRuntimeMissed(failures);   // Talk live does not stream on while the runtime may be gone (AppTalkLive.cs)
+                if (failures >= FailuresBeforeExit) Quit();
                 return;
             }
             // The wardrobe (the built-in add-ons, clips and moves) once, after the first look at the state; again next time if it failed.
@@ -683,7 +685,7 @@ namespace MiniBot
 
             string phase = Json.Str(activity, "phase", "idle");
             if (localError != null && DateTime.UtcNow < localErrorUntil) phase = "error";
-            bool listening = (dict != null && dict.IsActive) || Json.Str(Json.Obj(st, "voice"), "state") == "listening";
+            bool listening = (dict != null && dict.IsActive) || Json.Str(Json.Obj(st, "voice"), "state") == "listening" || TalkLiveShows();
 
             bot.Look = look;
             bot.Phase = phase;
@@ -735,7 +737,7 @@ namespace MiniBot
             ApplyBadge();
             ApplyPill();
             ApplyStatus(cfg);
-            tray.Text = Truncate("Claude Mini Bot - " + look.Name, 60);
+            tray.Text = Truncate(TalkLiveShows() ? "Claude Mini Bot - Talk live is on" : "Claude Mini Bot - " + look.Name, 60);
 
             // Claude Code asked for a screenshot (/mini-bot screenshot).
             int asked = Json.Int(Json.Obj(st, "requests"), "screenshot");
@@ -814,7 +816,9 @@ namespace MiniBot
             // A reply still being written is shown as it grows; nothing is said aloud or acted on until the whole one is there.
             bool partial = Json.Bool(reply, "partial");
             // A reply to something the bot did not send itself (a routine) is shown without the last thing it did send.
-            panel.SetConversation(id.Length == 0 || id == lastPromptId ? lastPrompt : "", text, isError, partial);
+            // Talk live's words, while they are newer than this reply, are shown instead (AppTalkLive.cs).
+            if (TalkWordsWin()) ShowTalkWords();
+            else panel.SetConversation(id.Length == 0 || id == lastPromptId ? lastPrompt : "", text, isError, partial);
             if (lastReplyId == null) { lastReplyId = partial ? "" : id; return; }
             if (partial) return;
             if (id.Length == 0 || id == lastReplyId) return;
@@ -838,6 +842,7 @@ namespace MiniBot
             HarvestVoice();
             ShowNotice();
             TickLive();
+            TickTalkLive();
             TickPoint();
         }
 
@@ -988,8 +993,12 @@ namespace MiniBot
 
         void StartListening()
         {
+            // Talk live has the microphone while it is on.
+            if (TalkLiveShows()) { ShowInfo("Talk live has the microphone now. Switch it off to dictate."); return; }
             if (!Try(delegate { api.Post("/v1/permissions/microphone/capture/start", null); })) return;
             dict = new Dictation();
+            // Heard without a press: its audio is kept in memory until voice ID has checked it (AppTalkLive.cs).
+            dict.KeepSpeech = liveCapture && captureChecksVoice;
             try { dict.StartMic(holdToTalk); }
             catch (Exception e)
             {
@@ -1047,6 +1056,7 @@ namespace MiniBot
             }
             string text = dict.Final, error = dict.Error;
             bool quiet = silentEnd, basic = !dict.UsesWhisper;
+            byte[] speech = dict.Speech;
             dict.Dispose();
             dict = null;
             silentEnd = false;
@@ -1054,7 +1064,7 @@ namespace MiniBot
             panel.SetListening(false);
             if (liveCapture)
             {
-                FinishLiveCapture(text, error, quiet);
+                FinishLiveCapture(text, error, quiet, speech);
                 Refresh();
                 return;
             }
@@ -1102,7 +1112,7 @@ namespace MiniBot
             try
             {
                 // Every window of the bot is kept out of its pictures: a new window goes in this list and in AttachWindowPicture's.
-                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge });
+                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge, liveRing });
                 others = ScreenGrab.Windows();
             }
             catch (Exception e)
@@ -1432,6 +1442,7 @@ namespace MiniBot
             // Undo, the to-do list and focus mode (AppHelpers.cs).
             items.Add(Separator());
             items.AddRange(HelperItems());
+            items.Add(TalkLiveItem());
 
             items.Add(Separator());
             var bots = new List<MenuSpec>();
@@ -1599,6 +1610,7 @@ namespace MiniBot
 
         void StopEverythingActive()
         {
+            if (TalkLiveOn()) talk.End(TalkLive.SaidOff, "badge");
             if (dict != null && !dict.Done) { silentEnd = true; dict.Cancel(); }
             foreach (var kind in Json.Arr(Json.Obj(st, "indicator"), "kinds").OfType<string>())
             {
@@ -1644,6 +1656,7 @@ namespace MiniBot
             pill.Click += off;
             pillLabel.Click += off;
             pill.HandleCreated += delegate { Native.SetWindowDisplayAffinity(pill.Handle, Native.WDA_EXCLUDEFROMCAPTURE); };
+            BuildTalkLive();
         }
 
         void SetKey(Hotkey key, string name, string wanted, ref string held, string what)
@@ -1658,7 +1671,7 @@ namespace MiniBot
                 catch (ApiException) { }
             }
             if (on && !ok)
-                tray.ShowBalloonTip(8000, "Claude Mini Bot", wanted + " is used by another program, so it cannot " + what + ". Pick another with /mini-bot set " + name + "-key.", ToolTipIcon.Warning);
+                tray.ShowBalloonTip(8000, "Claude Mini Bot", wanted + " is used by another program, so it cannot " + what + ". Pick another with /mini-bot set " + (name == "talkLive" ? "talk-live" : name) + "-key.", ToolTipIcon.Warning);
         }
 
         /// <summary>Keeps the keys and the listener as the runtime says.</summary>
@@ -1670,6 +1683,7 @@ namespace MiniBot
             SetKey(lookKey, "look", Json.Str(keys, "look", ""), ref lookKeyWanted, "show Claude your window");
             SetKey(summarizeKey, "summarize", Json.Str(keys, "summarize", ""), ref summarizeKeyWanted, "summarize the page in front");
             SetKey(terminalKey, "terminal", Json.Str(keys, "terminal", ""), ref terminalKeyWanted, "open Claude Code's own window");
+            SetKey(talkLiveKey, "talkLive", Json.Str(keys, "talkLive", ""), ref talkLiveKeyWanted, "switch Talk live on or off");
             panel.SetShortcuts(KeyHint("summarize"), KeyHint("terminal"));
             uint mods;
             if (talk.Length > 0 && talk != "off") Hotkey.Parse(talk, out mods, out talkVk);
@@ -1698,7 +1712,8 @@ namespace MiniBot
         void StartWake()
         {
             wake = new WakeListener { BotName = look.Name };
-            wake.Heard += delegate (string rest) { ui.Post(delegate { OnWake(rest); }, null); };
+            wake.Judge = JudgeForWake;   // voice ID, before anything said with the name can reach Claude
+            wake.Heard += delegate (string rest, string who) { ui.Post(delegate { OnWake(rest, who); }, null); };
             wake.Failed += delegate (string message) { ui.Post(delegate { OnWakeFailed(message); }, null); };
             UpdateWakePause();
             wake.Start();
@@ -1721,7 +1736,7 @@ namespace MiniBot
 
         void UpdateWakePause()
         {
-            if (wake != null) wake.Paused = isLocked || (dict != null && dict.IsActive);
+            if (wake != null) wake.Paused = isLocked || (dict != null && dict.IsActive) || TalkLiveShows();
         }
 
         /// <summary>The small mark that says the microphone is on for the bot's name. It is not the character's to hide.</summary>
@@ -1751,10 +1766,13 @@ namespace MiniBot
             }
         }
 
-        /// <summary>The bot heard its name. With nothing after it, it listens; with something after it, that was the request.</summary>
-        void OnWake(string rest)
+        /// <summary>
+        /// The bot heard its name. With nothing after it, it listens; with something after it, that was the request, and
+        /// `who` is what voice ID made of the voice that said it.
+        /// </summary>
+        void OnWake(string rest, string who)
         {
-            if (wake == null || (dict != null && !dict.Done) || panel.Mode == PanelWindow.Onboarding) return;
+            if (wake == null || TalkLiveOn() || (dict != null && !dict.Done) || panel.Mode == PanelWindow.Onboarding) return;
             speaker.Stop();
             conversation = true;
             closePanelAt = DateTime.MaxValue;
@@ -1762,11 +1780,11 @@ namespace MiniBot
             if (rest.Length > 0)
             {
                 Chime.Play(ChimeVolume());
-                HandleSpoken(rest);
+                HandleSpokenAs(rest, who);
                 return;
             }
             Chime.Play(ChimeVolume());
-            BeginLiveCapture(false);
+            BeginLiveCapture(false, false);
         }
 
         int ChimeVolume()
@@ -1802,13 +1820,19 @@ namespace MiniBot
             OpenPanelForTalk();
             talkKeyDown = true;
             talkPressedAt = DateTime.UtcNow;
-            BeginLiveCapture(false);
+            BeginLiveCapture(false, true);
         }
 
-        void BeginLiveCapture(bool quiet)
+        /// <summary>
+        /// Listens for one request for Claude. `pressed`: the person pressed a key for it (the talk key, the look key), so it is
+        /// the person at the keyboard and counts as the owner, as typing does. Otherwise (after the name, or the listening
+        /// after a reply) voice ID checks the voice before anything is sent (AppTalkLive.cs).
+        /// </summary>
+        void BeginLiveCapture(bool quiet, bool pressed)
         {
             if (dict != null) return;
             liveCapture = true;
+            captureChecksVoice = !pressed;
             quietIfNothing = quiet;
             holdToTalk = false;
             if (wake != null) wake.Paused = true;
@@ -1821,7 +1845,7 @@ namespace MiniBot
             UpdateWakePause();
         }
 
-        void FinishLiveCapture(string text, string error, bool quiet)
+        void FinishLiveCapture(string text, string error, bool quiet, byte[] speech)
         {
             liveCapture = false;
             UpdateWakePause();
@@ -1832,7 +1856,8 @@ namespace MiniBot
                 EndConversation();
                 return;
             }
-            HandleSpoken(text);
+            if (captureChecksVoice) HandleSpokenChecked(text, speech);
+            else HandleSpoken(text);
         }
 
         /// <summary>What the person said to the bot: one of the few things it does itself, else a prompt for Claude.</summary>
@@ -1894,6 +1919,7 @@ namespace MiniBot
         /// <summary>A reply has come. It is said aloud if the person wants that, and after it the bot goes on listening for a moment.</summary>
         void OnReply(string id, string text, bool isError)
         {
+            TalkLiveReplied(id, isError);   // Gemini hears only "Claude finished" or "Claude failed" (AppTalkLive.cs)
             string mode = Json.Str(Json.Obj(Json.Obj(st, "config"), "live"), "speak", "spoken");
             // In focus the reply is shown, not said.
             bool say = (mode == "always" || (mode == "spoken" && id == voicePromptId)) && !FocusQuiet();
@@ -1912,12 +1938,13 @@ namespace MiniBot
             if (wake != null) wake.Strict = true;
             speaker.Say(text, Json.Str(live, "voice"), Json.Int(live, "rate") * 2, Json.Int(Json.Obj(cfg, "sound"), "volume", 70));
             wasSpeaking = true;
+            if (talk != null) talk.LocalSpeaking = true;   // Talk live holds the microphone back from now (half-duplex)
         }
 
         void ContinueConversation()
         {
             bool go = Json.Bool(Json.Obj(Json.Obj(st, "config"), "live"), "followUp", true);
-            if (go && dict == null && panel.Mode != PanelWindow.Consent) BeginLiveCapture(true);
+            if (go && dict == null && panel.Mode != PanelWindow.Consent) BeginLiveCapture(true, false);   // no press: voice ID checks it
             else if (!go) EndConversation();
         }
 
@@ -1978,7 +2005,7 @@ namespace MiniBot
             if (dict == null && Json.Bool(Json.Obj(Json.Obj(st, "permissions"), "microphone"), "granted"))
             {
                 conversation = true;
-                BeginLiveCapture(true);
+                BeginLiveCapture(true, true);
             }
         }
 
@@ -1991,7 +2018,7 @@ namespace MiniBot
             try
             {
                 // Every window of the bot is kept out of the picture: a new window goes in this list and in BeginScreenshot's.
-                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge }))
+                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge, liveRing }))
                 {
                     Native.RECT r;
                     Rectangle area = ScreenGrab.Desktop;
@@ -2739,6 +2766,7 @@ namespace MiniBot
 
         void Cleanup()
         {
+            CleanupTalkLive();   // first: the microphone and the line to Google close before anything else goes
             if (dict != null) { dict.Cancel(); dict.Dispose(); }
             EndCapture();
             if (hotkey != null) hotkey.Dispose();
