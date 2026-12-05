@@ -13,6 +13,7 @@ import { ADDONS, CLIPS, HABITS } from '../../shared/wardrobe.mjs'
 import { Activity, Voice } from './activity.mjs'
 import { check, newToken, sameToken } from './auth.mjs'
 import { createAutostart } from './autostart.mjs'
+import { Calendar } from './calendar.mjs'
 import { Cards } from './cards.mjs'
 import { Commands } from './commands.mjs'
 import { Computer } from './computer.mjs'
@@ -25,7 +26,7 @@ import { Secrets } from './secrets.mjs'
 import { Session } from './session.mjs'
 import { parseDue, Todos } from './todos.mjs'
 import { Trust } from './trust.mjs'
-import { applyInverse, ASK_AGAIN, cannotUndoEntry, CANNOT_UNDO, entryFor, NOTHING_TO_UNDO, routineAddedEntry, routineRemovedEntry, Undo } from './undo.mjs'
+import { applyInverse, ASK_AGAIN, calendarLinkRemovedEntry, calendarLinkSetEntry, cannotUndoEntry, CANNOT_UNDO, entryFor, NOTHING_TO_UNDO, PASTE_AGAIN, routineAddedEntry, routineRemovedEntry, Undo } from './undo.mjs'
 import { indicatorFor, isVisible } from './visibility.mjs'
 
 // 2: configuration owned here, prompt queue, activity and voice state.
@@ -88,6 +89,8 @@ const LOG_KEEP = 400
 // Mini's own session starts this long after the PC does, once the rush of programs at sign-in has passed.
 const PC_START_DELAY_MS = 20 * 1000
 const ROUTINE_CHECK_MS = 15 * 1000
+// A meeting's heads-up card waits this long for an answer.
+const HEADS_UP_WAIT_MS = 10 * 60 * 1000
 // Said by a routine: kept this long for the overlay to pick up.
 const ANNOUNCE_KEEP_MS = 2 * 60 * 1000
 // The file that says the person turned Mini off: a new Claude Code session leaves it off until they turn it on.
@@ -150,8 +153,8 @@ const openHubShell = exe => {
 // On the phone, what only the PC has: the mouse and keyboard, the screen, the page in front, the companion's own
 // permission questions, starting with the PC, what the Windows overlay is asked to do, and Mini Hub's notice.
 const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/']
-// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's, and so is the to-do list.
-const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove'])
+// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's, and so are the to-do list and the calendar.
+const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove', 'GET /v1/calendar', 'POST /v1/calendar/link', 'POST /v1/calendar/link/remove'])
 const isPcOnly = (method, path) => PC_ONLY_ROUTES.has(`${method} ${path}`) || PC_ONLY_PREFIXES.some(prefix => path.startsWith(prefix))
 const NONCE = /^[0-9a-f]{32,128}$/
 
@@ -188,6 +191,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   // The Gemini key, the calendar link and the voiceprint, encrypted for this Windows user. Nothing uses it yet; on the phone it refuses every call.
   const secrets = new Secrets({ dir: dataDir, phone: platform.phone })
   const cards = new Cards({ now })
+  // The calendar, read through the link kept in `secrets` (the one place the link lives).
+  const calendar = new Calendar({ secrets, now })
   const activity = new Activity({ now })
   const voice = new Voice()
   const session = new Session({ now })
@@ -382,6 +387,36 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     if (announcement && now() - announcement.at > ANNOUNCE_KEEP_MS) announcement = null
   }
 
+  // ---- the calendar and the meeting heads-up ----
+
+  /**
+   * A card for a meeting about to begin: Join (only when the invite holds a Meet, Zoom or Teams link) and Dismiss. Nothing is opened
+   * here: the bot opens the link only when the person presses Join, from the card's own data (`preview.joinUrl`).
+   */
+  const askHeadsUp = event => {
+    const minutes = Math.max(1, Math.ceil((event.start - now()) / 60000))
+    // A question has two or three answers, so a heads-up with nothing to join has OK and Dismiss.
+    const options = event.joinUrl
+      ? [{ id: 'join', label: 'Join', primary: true }, { id: 'dismiss', label: 'Dismiss' }]
+      : [{ id: 'ok', label: 'OK', primary: true }, { id: 'dismiss', label: 'Dismiss' }]
+    try {
+      void cards.ask({
+        kind: 'heads-up',
+        text: `${event.title} starts in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`,
+        options,
+        waitMs: HEADS_UP_WAIT_MS,
+        preview: { title: event.title, minutes, say: config.voice.headsUpSay, ...(event.joinUrl ? { joinUrl: event.joinUrl } : {}) },
+      })
+    } catch {}
+  }
+
+  // On the same tick as the routines: read the calendar again when it is time, and put up any heads-up that is due.
+  const fireCalendar = () => {
+    if (platform.phone || isStopping) return
+    calendar.tick()
+    for (const event of calendar.due(config.voice.headsUpMinutes)) askHeadsUp(event)
+  }
+
   // ---- "summarize this page" ----
 
   /** What was read becomes a file and a prompt for Claude Code, as if the person had dropped the file on the bot and asked. */
@@ -444,6 +479,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     routines: routines.list().length,
     // Only how many are still to do: what they say stays in the list.
     todos: { open: todos.openCount() },
+    // Only whether a link is kept: the link itself is never shown anywhere.
+    calendar: { linked: calendar.isLinked },
     activity: activity.snapshot(),
     voice: voice.snapshot(),
     session: session.snapshot(),
@@ -501,6 +538,15 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       }
       if (inverse?.add && typeof inverse.add === 'object') {
         routines.restore(inverse.add)
+        return {}
+      }
+      return { refused: "That can't be undone any more." }
+    },
+    // Setting the link is taken back by removing it. A removed link is never brought back: the journal does not hold it.
+    'calendar-link': async inverse => {
+      if (inverse?.refuse === true) return { refused: PASTE_AGAIN }
+      if (inverse?.remove === true) {
+        await calendar.removeLink()
         return {}
       }
       return { refused: "That can't be undone any more." }
@@ -770,15 +816,34 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     'POST /v1/todos': body => ({ todo: todos.add({ text: body.text, due: parseDue(body.due, now()) }) }),
     'POST /v1/todos/done': body => ({ todo: todos.done(body.id) }),
     'POST /v1/todos/remove': body => ({ removed: todos.remove(body.id) }),
+    // The calendar: today's events and whether a link is kept (never the link). Setting or removing the link is the person's own
+    // act in the bot, so those two answer to the overlay alone; each is noted for undo without the link (see undo.mjs).
+    'GET /v1/calendar': async () => {
+      const events = await calendar.today()
+      return { linked: calendar.isLinked, events, status: calendar.status }
+    },
+    'POST /v1/calendar/link': async (body, ctx) => {
+      fromOverlay(ctx)
+      await calendar.setLink(body.url)
+      noteForUndo(calendarLinkSetEntry())
+      return { linked: true }
+    },
+    'POST /v1/calendar/link/remove': async (_body, ctx) => {
+      fromOverlay(ctx)
+      if (!(await calendar.linked())) return { linked: false }
+      await calendar.removeLink()
+      noteForUndo(calendarLinkRemovedEntry())
+      return { linked: false }
+    },
     // Undo: what can be taken back, newest first, and taking back the newest. Neither asks the person: undo only ever
     // gives back something harmless, and what it cannot give back it says so (see undo.mjs).
     'GET /v1/undo': () => ({ items: undo.list().map(({ id, label }) => ({ id, label })) }),
-    'POST /v1/undo': () => {
+    'POST /v1/undo': async () => {
       const item = undo.pop()
       if (!item) return { ...state(), refused: NOTHING_TO_UNDO }
       let outcome
       try {
-        outcome = undoers[item.kind] ? undoers[item.kind](item.inverse) : { refused: "I can't undo that one." }
+        outcome = undoers[item.kind] ? await undoers[item.kind](item.inverse) : { refused: "I can't undo that one." }
       } catch (error) {
         outcome = { refused: error.status ? error.message : "I couldn't undo that." }
       }
@@ -880,6 +945,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     await routines.load()
     await todos.load()
     await undo.load()
+    if (!platform.phone) await calendar.linked()
     await rm(join(dataDir, OFF_FLAG), { force: true }).catch(() => {})
     // What the person allowed for good is theirs across a restart; everything else starts with nothing granted.
     if (trust.get('mic') || trust.get('listen')) permissions.grant('microphone', { confirmed: true })
@@ -894,7 +960,10 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     pcStart = await autostart.isOn().catch(() => false)
     void autostart.refresh().catch(() => {})
     void keeper.begin({ delayMs: startedByPc ? PC_START_DELAY_MS : 0 }).catch(() => {})
-    routineTimer = setInterval(fireRoutines, ROUTINE_CHECK_MS)
+    routineTimer = setInterval(() => {
+      fireRoutines()
+      fireCalendar()
+    }, ROUTINE_CHECK_MS)
     routineTimer.unref?.()
     maybeOffer()
     return { port, token, url: url() }
@@ -920,5 +989,5 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     onExit()
   }
 
-  return { start, stop, state, permissions, prompts, activity, computer, keeper, routines, todos, trust, cards, get token() { return token }, get overlayKey() { return overlayKey } }
+  return { start, stop, state, permissions, prompts, activity, computer, keeper, routines, todos, calendar, trust, cards, get token() { return token }, get overlayKey() { return overlayKey } }
 }

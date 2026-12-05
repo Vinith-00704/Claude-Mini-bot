@@ -178,6 +178,16 @@ export const todoRemovedEntry = raw => ({
   inverse: { add: { id: raw.id, text: raw.text, due: raw.due, doneAt: raw.doneAt, createdAt: raw.createdAt, announced: raw.announced === true } },
 })
 
+/**
+ * The notes for the calendar link. The link opens the person's whole calendar, so the journal never holds it, or any part of it, or
+ * where it points: the label says only that it was set or removed. Undoing "set" removes the link; undoing "removed" is refused (the
+ * person pastes it again), because bringing it back would mean keeping it here.
+ */
+export const calendarLinkSetEntry = () => ({ label: 'Set the calendar link', kind: 'calendar-link', inverse: { remove: true } })
+export const calendarLinkRemovedEntry = () => ({ label: 'Removed the calendar link', kind: 'calendar-link', inverse: { refuse: true } })
+/** What undo says about a removed calendar link. */
+export const PASTE_AGAIN = "I can't bring the calendar link back. Paste it again."
+
 /** A note that something happened which undo will not take back. It holds nothing. */
 export const cannotUndoEntry = () => ({ label: 'A change to permissions or controls', kind: 'blocked', inverse: null })
 
