@@ -21,6 +21,7 @@ import { Permissions } from './permissions.mjs'
 import { platformFor } from './platform.mjs'
 import { Prompts } from './prompts.mjs'
 import { Routines } from './routines.mjs'
+import { Secrets } from './secrets.mjs'
 import { Session } from './session.mjs'
 import { Trust } from './trust.mjs'
 import { indicatorFor, isVisible } from './visibility.mjs'
@@ -181,6 +182,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const overlayKey = givenOverlayKey ?? newToken()
   const permissions = new Permissions({ now })
   const trust = new Trust({ file: join(dataDir, 'trust.json') })
+  // The Gemini key, the calendar link and the voiceprint, encrypted for this Windows user. Nothing uses it yet; on the phone it refuses every call.
+  const secrets = new Secrets({ dir: dataDir, phone: platform.phone })
   const cards = new Cards({ now })
   const activity = new Activity({ now })
   const voice = new Voice()
