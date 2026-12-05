@@ -32,6 +32,7 @@ import { parseDue, Todos } from './todos.mjs'
 import { Trust } from './trust.mjs'
 import { applyInverse, ASK_AGAIN, calendarLinkRemovedEntry, calendarLinkSetEntry, cannotUndoEntry, CANNOT_UNDO, entryFor, NOTHING_TO_UNDO, PASTE_AGAIN, routineAddedEntry, routineRemovedEntry, Undo } from './undo.mjs'
 import { indicatorFor, isVisible } from './visibility.mjs'
+import { Voiceprint, voiceIdInstalled } from './voiceprint.mjs'
 
 // 2: configuration owned here, prompt queue, activity and voice state.
 // 3: the list of slash commands for the bot's `/` picker.
@@ -59,6 +60,8 @@ const MAX_BODY_BY_ROUTE = {
   'POST /v1/bots/design': 256 * 1024,
   'POST /v1/moves/design': 256 * 1024,
   'POST /v1/addons/design': 256 * 1024,
+  // Five speaker vectors of up to 1024 numbers each.
+  'POST /v1/voiceid/enrol': 256 * 1024,
 }
 // Screenshots and the computer-control log are kept a week, then removed when the runtime next starts.
 const SCREENSHOT_DAYS = 7
@@ -101,6 +104,7 @@ const ANNOUNCE_KEEP_MS = 2 * 60 * 1000
 export const OFF_FLAG = 'turned-off'
 
 const fail = (status, error) => Object.assign(new Error(error), { status })
+const VOICE_ID_OFF_OWNER_ONLY = 'Only you can switch voice ID off, in the bot.'
 
 /**
  * The `about` line Claude sends with a designed move or add-on: as design_bot's (one line, cut to 160 characters), and
@@ -158,8 +162,8 @@ const openHubShell = exe => {
 // permission questions, starting with the PC, what the Windows overlay is asked to do, and Mini Hub's notice.
 const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/']
 // Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's, and so are the to-do list, the calendar and focus mode.
-// Gemini's key and its live talk are the PC's alone too.
-const PC_ONLY_ROUTES = new Set(['POST /v1/gemini/key', 'POST /v1/gemini/key/remove', 'POST /v1/gemini/check', 'POST /v1/live/token', 'POST /v1/live/turn', 'POST /v1/live/end', 'POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove', 'GET /v1/calendar', 'POST /v1/calendar/link', 'POST /v1/calendar/link/remove', 'POST /v1/focus/start', 'POST /v1/focus/stop'])
+// Gemini's key and its live talk are the PC's alone too, and so is voice ID.
+const PC_ONLY_ROUTES = new Set(['POST /v1/gemini/key', 'POST /v1/gemini/key/remove', 'POST /v1/gemini/check', 'POST /v1/live/token', 'POST /v1/live/turn', 'POST /v1/live/end', 'POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove', 'GET /v1/calendar', 'POST /v1/calendar/link', 'POST /v1/calendar/link/remove', 'POST /v1/focus/start', 'POST /v1/focus/stop', 'GET /v1/voiceid', 'POST /v1/voiceid/print', 'POST /v1/voiceid/enrol', 'POST /v1/voiceid/learn', 'POST /v1/voiceid/reset', 'POST /v1/voiceid/forget'])
 const isPcOnly = (method, path) => PC_ONLY_ROUTES.has(`${method} ${path}`) || PC_ONLY_PREFIXES.some(prefix => path.startsWith(prefix))
 const NONCE = /^[0-9a-f]{32,128}$/
 
@@ -203,6 +207,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const cards = new Cards({ now })
   // The calendar, read through the link kept in `secrets` (the one place the link lives).
   const calendar = new Calendar({ secrets, now })
+  // The owner's voiceprint for voice ID, kept in `secrets` too; only counts and times are shown anywhere.
+  const voiceprint = new Voiceprint({ secrets, now, phone: platform.phone })
   const activity = new Activity({ now })
   const voice = new Voice()
   const session = new Session({ now })
@@ -302,8 +308,11 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   // The configuration is a copy of what the person chose. A change that leaves
   // the choices as they were does not count as a revision, so the Claude Code
   // side re-sending its copy on every connect does not look like an edit.
-  const setConfig = next => {
-    const normalized = normalizeConfig(next)
+  // Voice ID is never switched off here unless `ownerSaid` (the person's own click in the bot, see `change`): with it
+  // off, every voice may ask for anything, so a copy from Claude Code's side, an undo or any other path keeps it on.
+  const setConfig = (next, { ownerSaid = false } = {}) => {
+    let normalized = normalizeConfig(next)
+    if (config.voice.voiceId && !normalized.voice.voiceId && !ownerSaid) normalized = { ...normalized, voice: { ...normalized.voice, voiceId: true } }
     if (sameChoices(normalized, config)) return
     const was = config.assistant
     config = { ...normalized, revision: config.revision + 1 }
@@ -546,15 +555,20 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     focus: focus.snapshot(),
     // Only whether a key is kept and the names of the models Check chose: never the key.
     gemini: gemini.snapshot(),
+    // Only whether there is a voiceprint, how many samples it holds and when it last learned: never the samples.
+    voiceId: voiceprint.snapshot(),
   })
   // A focus whose time has run out ends before anything reads it.
   const state = () => (focus.tick(), buildState())
 
-  const change = op => {
+  const change = (op, ctx) => {
     const before = config
     const result = applyOp(config, op)
     if ('error' in result) throw fail(400, result.error)
-    setConfig(result.config)
+    // Switching voice ID off lets every voice ask for anything: only the person's own click in the bot may do it. On asks nothing.
+    const ownerSaid = sameToken(ctx?.overlayKey ?? '', overlayKey)
+    if (before.voice.voiceId && !result.config.voice.voiceId && !ownerSaid) throw fail(403, VOICE_ID_OFF_OWNER_ONLY)
+    setConfig(result.config, { ownerSaid })
     // Noted from the settings as they now stand (read back through the same rules as stored ones), which is what undo will compare.
     noteForUndo(entryFor(before, op, config, result.message))
     return { ...state(), message: result.message }
@@ -698,7 +712,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       return state()
     },
     // The floating UI asks for one named change at a time.
-    'POST /v1/config/apply': body => change(body),
+    'POST /v1/config/apply': (body, ctx) => change(body, ctx),
     'POST /v1/visibility': body => {
       if (typeof body.visible !== 'boolean') throw fail(400, 'visible must be true or false')
       return change({ op: 'settings', patch: { visible: body.visible } })
@@ -1010,6 +1024,31 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       endLive()
       return { ok: true }
     },
+    // Voice ID. Whether it is installed and taught (counts and times only), for anyone with the token. The samples themselves,
+    // and teaching and learning, are the overlay's alone: it is the one that heard the voice. Forgetting the voice is the
+    // overlay's alone too: with no voiceprint the speaker gate is off and every voice may ask for anything, so forgetting
+    // loosens what Mini allows. Taking back what was learned keeps the five enrolment samples and the gate, so it asks nothing.
+    'GET /v1/voiceid': async () => ({ installed: voiceIdInstalled(), ...(await voiceprint.status()) }),
+    'POST /v1/voiceid/print': async (_body, ctx) => {
+      fromOverlay(ctx)
+      return { print: await voiceprint.print() }
+    },
+    'POST /v1/voiceid/enrol': async (body, ctx) => {
+      fromOverlay(ctx)
+      await voiceprint.enrol(body.samples)
+      return voiceprint.snapshot()
+    },
+    'POST /v1/voiceid/learn': async (body, ctx) => {
+      fromOverlay(ctx)
+      const learned = await voiceprint.learn(body.embedding)
+      return { learned, ...voiceprint.snapshot() }
+    },
+    'POST /v1/voiceid/reset': async () => (await voiceprint.reset(), voiceprint.snapshot()),
+    'POST /v1/voiceid/forget': async (_body, ctx) => {
+      fromOverlay(ctx)
+      await voiceprint.forget()
+      return voiceprint.snapshot()
+    },
     // On the phone: where the Mini app's hands are (for the phone tools), and the runtime's proof that it holds the overlay key.
     ...(platform.phone
       ? {
@@ -1109,6 +1148,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     await briefing.load()
     if (!platform.phone) await calendar.linked()
     if (!platform.phone) await gemini.load()
+    // Read in the background: it is Windows' decryption, and only the counts in /v1/state wait for it.
+    if (!platform.phone) void voiceprint.load()
     await rm(join(dataDir, OFF_FLAG), { force: true }).catch(() => {})
     // What the person allowed for good is theirs across a restart; everything else starts with nothing granted.
     if (trust.get('mic') || trust.get('listen')) permissions.grant('microphone', { confirmed: true })

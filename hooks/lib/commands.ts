@@ -49,7 +49,7 @@ const HELP = `Mini Bot: your floating character. Claude Code stays the intellige
   /mini-bot design <description>    make a new bot from your words, e.g. design a sleepy blue owl, calm and brief
   /mini-bot teach <words>           teach Mini a move, e.g. teach moonwalk when you're bored
   /mini-bot terminal                open Claude Code's own window beside the bot (Mini's own session)
-  /mini-bot speech [install [small]]  check, or set up, accurate offline speech recognition
+  /mini-bot speech [install [small | voiceid]]  check, or set up, offline speech recognition or voice ID
   /mini-bot update                  is a newer version out on GitHub, and how to install it
   /mini-bot control stop            take the mouse and keyboard back from Claude at once
   /mini-bot log                     what Claude did the last time it used your mouse and keyboard

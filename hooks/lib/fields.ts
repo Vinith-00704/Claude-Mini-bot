@@ -368,10 +368,10 @@ export const FIELDS: Field[] = [
   keyField('terminal-key', "Key that opens Claude Code's own window", 'terminal', DEFAULT_TERMINAL_KEY),
   keyField('talk-live-key', 'Key that starts and stops Talk live (Gemini)', 'talkLive', DEFAULT_TALK_LIVE_KEY),
   // Gemini and the helpers. The labels are the ones the checks in shared/config.mjs use in their sentences. The Gemini key, the calendar link
-  // and the voiceprint are not here: they are never settings.
+  // and the voiceprint are not here: they are never settings. Nor is voice ID: switching it off lets every voice ask for anything, so only
+  // the owner's own click in the bot changes it (the runtime refuses it from anywhere else).
   at('voice.quickChat', boolField('quick-chat', 'voice', 'Quick chat by Gemini', c => c.voice.quickChat, { scope: 'global', patch: quickChat => ({ voice: { quickChat } }) })),
   at('voice.headphones', boolField('headphones', 'voice', 'Headphones', c => c.voice.headphones, { scope: 'global', patch: headphones => ({ voice: { headphones } }) })),
-  at('voice.voiceId', boolField('voice-id', 'voice', 'Voice ID', c => c.voice.voiceId, { scope: 'global', patch: voiceId => ({ voice: { voiceId } }) })),
   at('voice.headsUpMinutes', numberField('heads-up-minutes', 'voice', 'Heads-up minutes', [...HEADS_UP_RANGE], ['0', '5', '10', '15'], c => c.voice.headsUpMinutes, { scope: 'global', patch: headsUpMinutes => ({ voice: { headsUpMinutes } }) }, ' minutes')),
   at('voice.headsUpSay', boolField('heads-up-say', 'voice', 'Say the heads-up aloud', c => c.voice.headsUpSay, { scope: 'global', patch: headsUpSay => ({ voice: { headsUpSay } }) })),
   at('voice.briefing.days', choiceField('briefing-days', 'voice', 'Briefing days', BRIEFING_DAYS, c => c.voice.briefing.days, { scope: 'global', patch: days => ({ voice: { briefing: { days } } }) })),
