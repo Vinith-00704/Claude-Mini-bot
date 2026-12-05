@@ -254,7 +254,8 @@ export class Computer {
     const entry = { done: false, value: undefined, at: this.#now(), promise: null }
     entry.promise = work.then(
       value => Object.assign(entry, { done: true, value }),
-      error => Object.assign(entry, { done: true, value: { ok: false, error: error.message ?? String(error) } }),
+      // A step that timed out, or was cut off by the end of control, may already have happened: the mod is told it is not known.
+      error => Object.assign(entry, { done: true, value: { ok: false, error: error.message ?? String(error), ...(error.status === 504 || error.message === 'control ended' ? { unknown: true } : {}) } }),
     )
     this.#tickets.set(id, entry)
     for (const [key, old] of this.#tickets) if (old.done && this.#now() - old.at > TICKET_KEEP_MS) this.#tickets.delete(key)

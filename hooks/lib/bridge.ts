@@ -15,6 +15,7 @@ import { connect, request, type Link } from './client'
 import { configKey, loadConfig } from './config'
 import { activeProfile } from './profiles'
 import { effortLevel, friendlyModel } from './model-info'
+import { clearOutcome, MIN_OUTCOME_VERSION, takeOutcome, type Outcome } from './outcome'
 import { syncConfig } from './lifecycle'
 import { MIN_RUNTIME_VERSION, type Attachment, type Engine, type Phase, type Profile, type QueuedPrompt } from './types'
 
@@ -76,6 +77,8 @@ export type Report = {
   detail?: string
   source?: 'bot' | 'claude'
   preview?: { text: string; isError: boolean; partial?: boolean }
+  /** How the Mini tool that just ended went, for the bot's bubble; sent only to a runtime that takes it. */
+  outcome?: Outcome
 }
 
 // Module state. It starts over if the mod reloads; the companion holds the truth.
@@ -83,6 +86,8 @@ let link: Link | null = null
 let toolsRunning = 0
 let lastReport = ''
 let isOutdated = false
+// The version of the runtime that last answered a claim: what it takes in a report depends on it.
+let runtimeVersion = 0
 let pending: QueuedPrompt[] = []
 let current: QueuedPrompt | null = null
 // What the session runs on, as last reported to the companion (the model's short name and effort), and what a turn last showed.
@@ -147,11 +152,13 @@ function shortName(tool: string): string {
 
 export async function report($: Engine, what: Report): Promise<void> {
   if (!link) return
-  const key = JSON.stringify([what.phase, what.id ?? null, what.detail ?? '', what.source ?? 'claude'])
+  const key = JSON.stringify([what.phase, what.id ?? null, what.detail ?? '', what.source ?? 'claude', what.outcome ?? null])
   if (key === lastReport && what.preview === undefined) return
   lastReport = key
   shown = { phase: what.phase, detail: what.detail ?? '' }
-  const reply = await request($, link, 'POST', '/v1/activity', { ...what, session: me?.id })
+  // An older runtime would ignore an outcome, but it is not sent: the field belongs to the runtime that knows it.
+  const { outcome, ...rest } = what
+  const reply = await request($, link, 'POST', '/v1/activity', { ...rest, ...(outcome !== undefined && runtimeVersion >= MIN_OUTCOME_VERSION ? { outcome } : {}), session: me?.id })
   if (!reply.ok && reply.status === 0) link = null
 }
 
@@ -203,6 +210,7 @@ export async function pump($: Engine): Promise<QueuedPrompt[]> {
     return []
   }
   isOutdated = reply.data.version < MIN_RUNTIME_VERSION
+  runtimeVersion = reply.data.version
   if (reply.data.abort && runningTurn) {
     const turnId = runningTurn
     runningTurn = null
@@ -247,13 +255,16 @@ export async function turnStarted($: Engine, e: { text: string; turnId: string; 
 }
 
 export async function toolStarted($: Engine, tool: string): Promise<void> {
+  // An outcome nobody took (a tool that never got to end) is not this tool's.
+  if (toolsRunning === 0) clearOutcome()
   toolsRunning += 1
   await report($, { phase: 'working', id: current?.id ?? null, source: current ? 'bot' : 'claude', detail: shortName(tool) })
 }
 
 export async function toolFinished($: Engine): Promise<void> {
   toolsRunning = Math.max(0, toolsRunning - 1)
-  if (toolsRunning === 0) await report($, { phase: 'thinking', id: current?.id ?? null, source: current ? 'bot' : 'claude' })
+  // The last tool to end says how the Mini tool among them went (nothing, for any other tool); the note is cleared as it is read.
+  if (toolsRunning === 0) await report($, { phase: 'thinking', id: current?.id ?? null, source: current ? 'bot' : 'claude', outcome: takeOutcome() ?? undefined })
 }
 
 export async function turnEnded($: Engine, e: { answer: string; reason: string; agentId?: string }): Promise<void> {

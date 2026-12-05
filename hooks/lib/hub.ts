@@ -12,6 +12,7 @@
 import { isMainSession } from './assistant'
 import { connect, readLink, request } from './client'
 import { MAIN_ONLY, TOOL_PREFIX, type ToolAnswer } from './computer'
+import { denyWithStatus, withStatus, type Outcome as Status } from './outcome'
 import type { Engine } from './types'
 
 export type HubTool = 'hub_status' | 'hub_read' | 'hub_act' | 'hub_log'
@@ -134,8 +135,15 @@ const KIND_OF: Record<string, string> = {
 
 const OUTCOMES: Record<string, string> = { done: 'allowed', refused: 'refused', waiting: 'waiting for the owner', failed: 'failed' }
 
-const text = (t: string): ToolAnswer => ({ result: [{ type: 'text', text: t }] })
-const withUntrusted = (t: string): ToolAnswer => text(`${t}\n\n---\n${UNTRUSTED}`)
+/** An answer with its status line (see outcome.ts): one of these at each place a tool answers. */
+const say = {
+  done: (t: string): ToolAnswer => withStatus('done', t),
+  failed: (t: string): ToolAnswer => withStatus('failed', t),
+  refused: (t: string): ToolAnswer => withStatus('refused', t),
+}
+const withUntrusted = (t: string): ToolAnswer => say.done(`${t}\n\n---\n${UNTRUSTED}`)
+/** What went wrong with a call to the hub, as the answer to Claude: its words and how it ended. */
+const lost = (w: { text: string; outcome: Status }): ToolAnswer => withStatus(w.outcome, w.text)
 
 const pad = (n: number): string => String(n).padStart(2, '0')
 const dayOf = (t: number): string => {
@@ -276,17 +284,23 @@ async function callHub($: Engine, method: 'GET' | 'POST', path: string, body: un
 
 const errorOf = (r: Answered, fallback = 'Mini Hub could not do that.'): string => (typeof r.data.error === 'string' && r.data.error !== '' ? r.data.error : fallback)
 
-/** What a refused or failed call tells Claude, or null when the call went through (200 or 202). */
-const refusal = (r: Answered | null | 'aborted'): string | null => {
-  if (r === 'aborted') return INTERRUPTED
-  if (r === null) return NOT_RUNNING
-  if (r.status === 423) return STOPPED
-  if (r.status === 403 && r.data.code === 'not-allowed') return `${errorOf(r)} ${NOT_ALLOWED_TAIL}`
-  if (r.status >= 400 || (r.status !== 200 && r.status !== 202)) return errorOf(r)
+/** What a call that ended badly tells Claude, and how it ended. */
+type Said = { text: string; outcome: Status }
+
+/**
+ * What a refused or failed call tells Claude, or null when the call went through (200 or 202). A rule's no (the owner's
+ * switch, Stop) is a refusal; a hub that is not there is a failure; an interrupt leaves it unknown.
+ */
+const refusal = (r: Answered | null | 'aborted'): Said | null => {
+  if (r === 'aborted') return { text: INTERRUPTED, outcome: 'not checked' }
+  if (r === null) return { text: NOT_RUNNING, outcome: 'failed' }
+  if (r.status === 423) return { text: STOPPED, outcome: 'refused' }
+  if (r.status === 403 && r.data.code === 'not-allowed') return { text: `${errorOf(r)} ${NOT_ALLOWED_TAIL}`, outcome: 'refused' }
+  if (r.status >= 400 || (r.status !== 200 && r.status !== 202)) return { text: errorOf(r), outcome: r.status === 403 ? 'refused' : 'failed' }
   return null
 }
 
-type Outcome = { ok: true; data: unknown } | { ok: false; text: string }
+type Waited = { ok: true; data: unknown } | ({ ok: false } & Said)
 
 /** Puts the bot's notice up, when a runtime new enough to show it answers; its id, or null when it was skipped. */
 async function raiseNotice($: Engine): Promise<string | null> {
@@ -315,30 +329,33 @@ async function clearNotice($: Engine, id: string): Promise<void> {
  * clears `waitingFor` when the owner says yes: from then on the ticket is running, the notice goes at once, the wait
  * is extended for the action's own limits, and Mini is never told the owner did not answer.
  */
-async function waitTicket($: Engine, ticket: string, asking: boolean, signal: AbortSignal): Promise<Outcome> {
+async function waitTicket($: Engine, ticket: string, asking: boolean, signal: AbortSignal): Promise<Waited> {
   let notice: string | null = null
   let noticed = false
   let answered = false
   let deadline = (await $.clock.now()) + WAIT_MS
   // After the owner's yes, every ending says so first: what follows may already have happened.
   const said = (text: string): string => (answered ? `The owner said yes. ${text}` : text)
+  // An interrupt while the owner is still being asked leaves the question open in Mini Hub; later, the work may have run.
+  const interrupted = (): Waited => ({ ok: false, text: said(INTERRUPTED), outcome: asking && !answered ? 'waiting for you' : 'not checked' })
   try {
     for (;;) {
-      if (signal.aborted) return { ok: false, text: said(INTERRUPTED) }
+      if (signal.aborted) return interrupted()
       if (asking && !noticed && !answered) {
         noticed = true
         notice = await raiseNotice($)
       }
-      if ((await $.clock.now()) >= deadline) return { ok: false, text: answered ? STILL_RUNNING_AFTER_YES : asking ? NO_ANSWER_YET : STILL_RUNNING }
+      if ((await $.clock.now()) >= deadline) return { ok: false, text: answered ? STILL_RUNNING_AFTER_YES : asking ? NO_ANSWER_YET : STILL_RUNNING, outcome: asking && !answered ? 'waiting for you' : 'not checked' }
       const polled = await callHub($, 'GET', `/v1/tickets/${encodeURIComponent(ticket)}?wait=${POLL_MS}`, undefined, signal)
       // The core keeps tickets in memory: one that is gone means the hub started again.
-      if (polled !== null && polled !== 'aborted' && polled.status === 404) return { ok: false, text: said(RESTARTED) }
+      if (polled !== null && polled !== 'aborted' && polled.status === 404) return { ok: false, text: said(RESTARTED), outcome: 'not checked' }
       // A hub that stops answering mid-wait may have done the work: not "not running, try again".
-      if (polled === null) return { ok: false, text: said(LOST) }
+      if (polled === null) return { ok: false, text: said(LOST), outcome: 'not checked' }
+      if (polled === 'aborted') return interrupted()
       const refused = refusal(polled)
-      if (refused !== null || polled === 'aborted') return { ok: false, text: said(refused ?? INTERRUPTED) }
+      if (refused !== null) return { ok: false, text: said(refused.text), outcome: refused.outcome }
       const d = polled.data
-      if (d.done === true) return d.ok === true ? { ok: true, data: d.data } : { ok: false, text: errorOf(polled, 'That did not work.') }
+      if (d.done === true) return d.ok === true ? { ok: true, data: d.data } : { ok: false, text: errorOf(polled, 'That did not work.'), outcome: d.code === 'not-allowed' ? 'refused' : 'failed' }
       if (d.waitingFor === 'approval') asking = true
       else if (asking && !answered) {
         // The approval stage is over: the owner said yes and the work runs.
@@ -357,13 +374,14 @@ async function waitTicket($: Engine, ticket: string, asking: boolean, signal: Ab
 }
 
 /** A call that may have to wait for the owner: its data, or what to tell Claude instead. */
-async function askHub($: Engine, method: 'GET' | 'POST', path: string, body: unknown, signal: AbortSignal): Promise<Outcome> {
+async function askHub($: Engine, method: 'GET' | 'POST', path: string, body: unknown, signal: AbortSignal): Promise<Waited> {
   const first = await callHub($, method, path, body, signal)
   const refused = refusal(first)
-  if (refused !== null || first === null || first === 'aborted') return { ok: false, text: refused ?? NOT_RUNNING }
+  if (refused !== null) return { ok: false, ...refused }
+  if (first === null || first === 'aborted') return { ok: false, text: NOT_RUNNING, outcome: 'failed' }
   if (first.status === 200) return { ok: true, data: first.data }
   const { ticket, waitingFor } = first.data
-  if (typeof ticket !== 'string') return { ok: false, text: errorOf(first) }
+  if (typeof ticket !== 'string') return { ok: false, text: errorOf(first), outcome: 'failed' }
   return waitTicket($, ticket, waitingFor === 'approval', signal)
 }
 
@@ -440,19 +458,19 @@ const q = (name: string, value: string | number): string => `${name}=${encodeURI
 /** hub_read: the items, one in full, the people or the devices. Every answer it gives from the hub ends with the untrusted line. */
 async function serveRead($: Engine, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
   const what = args.what ?? 'items'
-  if (what !== 'items' && what !== 'people' && what !== 'devices') return text('what is items, people or devices.')
+  if (what !== 'items' && what !== 'people' && what !== 'devices') return say.failed('what is items, people or devices.')
   for (const name of ['who', 'text', 'device', 'since', 'until'] as const) {
-    if (args[name] !== undefined && (typeof args[name] !== 'string' || (args[name] as string).length > 100)) return text(`${name} is text of at most 100 characters.`)
+    if (args[name] !== undefined && (typeof args[name] !== 'string' || (args[name] as string).length > 100)) return say.failed(`${name} is text of at most 100 characters.`)
   }
 
   if (args.id !== undefined) {
-    if (typeof args.id !== 'number' || !Number.isInteger(args.id) || args.id < 1) return text('id is the number of an item, as in #12.')
+    if (typeof args.id !== 'number' || !Number.isInteger(args.id) || args.id < 1) return say.failed('id is the number of an item, as in #12.')
     const got = await askHub($, 'GET', `/v1/events/${args.id}`, undefined, signal)
-    return got.ok ? withUntrusted(itemInFull(asRecord(got.data))) : text(got.text)
+    return got.ok ? withUntrusted(itemInFull(asRecord(got.data))) : lost(got)
   }
   if (what === 'people') {
     const got = await askHub($, 'GET', '/v1/people', undefined, signal)
-    if (!got.ok) return text(got.text)
+    if (!got.ok) return lost(got)
     const people = asList(asRecord(got.data).items)
     const lines = people.map(p => {
       const who = oneLine(String(p.who ?? ''))
@@ -463,21 +481,21 @@ async function serveRead($: Engine, args: Record<string, unknown>, signal: Abort
   }
   if (what === 'devices') {
     const got = await askHub($, 'GET', '/v1/devices', undefined, signal)
-    if (!got.ok) return text(got.text)
+    if (!got.ok) return lost(got)
     const lines = asList(asRecord(got.data).items).map(d => `${String(d.name ?? '')} (${String(d.kind ?? '')}, id ${String(d.id ?? '')})${d.state === undefined ? '' : `: ${JSON.stringify(d.state).slice(0, 2000)}`}`)
     return withUntrusted(lines.length ? lines.join('\n') : NOTHING)
   }
 
   const now = await $.clock.now()
   const since = args.since === undefined ? now - 86_400_000 : parseWhen(String(args.since), now, false)
-  if (since === 'bad') return text(badWhen('since'))
+  if (since === 'bad') return say.failed(badWhen('since'))
   const until = args.until === undefined ? undefined : parseWhen(String(args.until), now, true)
-  if (until === 'bad') return text(badWhen('until'))
+  if (until === 'bad') return say.failed(badWhen('until'))
   const kinds = args.kinds ?? []
-  if (!Array.isArray(kinds) || kinds.length > 6 || kinds.some(k => !(KINDS as readonly unknown[]).includes(k))) return text('kinds are calls, messages, mail, notifications, device-state or mine (at most 6).')
+  if (!Array.isArray(kinds) || kinds.length > 6 || kinds.some(k => !(KINDS as readonly unknown[]).includes(k))) return say.failed('kinds are calls, messages, mail, notifications, device-state or mine (at most 6).')
   const limit = args.limit ?? 20
-  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50) return text('limit is 1 to 50.')
-  if (args.unseen !== undefined && typeof args.unseen !== 'boolean') return text('unseen is true or false.')
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50) return say.failed('limit is 1 to 50.')
+  if (args.unseen !== undefined && typeof args.unseen !== 'boolean') return say.failed('unseen is true or false.')
 
   const types = [...new Set((kinds as (typeof KINDS)[number][]).flatMap(k => KIND_TYPES[k]))]
   const query = [
@@ -491,13 +509,13 @@ async function serveRead($: Engine, args: Record<string, unknown>, signal: Abort
     q('limit', limit),
   ]
   const got = await askHub($, 'GET', `/v1/events?${query.join('&')}`, undefined, signal)
-  return got.ok ? withUntrusted(itemsAnswer(asRecord(got.data))) : text(got.text)
+  return got.ok ? withUntrusted(itemsAnswer(asRecord(got.data))) : lost(got)
 }
 
 /** hub_status: what is connected, whether Mini is stopped, and every switch for Mini. */
 async function serveStatus($: Engine, signal: AbortSignal): Promise<ToolAnswer> {
   const state = await askHub($, 'GET', '/v1/state', undefined, signal)
-  if (!state.ok) return text(state.text)
+  if (!state.ok) return lost(state)
   const s = asRecord(state.data)
   const lines = [s.stopped === true ? STOPPED : 'Mini Hub is running.']
   const devices = asList(s.devices)
@@ -505,7 +523,7 @@ async function serveStatus($: Engine, signal: AbortSignal): Promise<ToolAnswer> 
   const connectors = asList(s.connectors)
   if (connectors.length) lines.push('', 'Connectors:', ...connectors.map(c => `- ${String(c.name ?? c.id ?? '')}: ${String(c.state ?? '')}${str(c.note) ? `: ${c.note}` : ''}`))
   const grants = await askHub($, 'GET', '/v1/grants', undefined, signal)
-  if (!grants.ok) return text(`${lines.join('\n')}\n\n${grants.text}`)
+  if (!grants.ok) return withStatus(grants.outcome, `${lines.join('\n')}\n\n${grants.text}`)
   const byTarget = new Map<string, Record<string, unknown>[]>()
   for (const row of asList(asRecord(grants.data).items)) {
     const name = String(row.targetName ?? row.target ?? '')
@@ -515,23 +533,23 @@ async function serveStatus($: Engine, signal: AbortSignal): Promise<ToolAnswer> 
     lines.push('', `${name}:`, ...rows.map(r => `- ${String(r.label ?? r.scope ?? '')}: Mini may use ${String(r.mini ?? 'off')}${r.kind === 'important' ? ' — always asks first' : ''}`))
   }
   lines.push('', 'Only the owner changes these, in Mini Hub > Permissions.')
-  return text(lines.join('\n'))
+  return say.done(lines.join('\n'))
 }
 
 /** hub_act: with no connector, what can be done now; with a connector and a name, that action, waiting for the owner if asked. */
 async function serveAct($: Engine, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
   const { connector, name, device } = args
   for (const [field, value, max] of [['connector', connector, 40], ['name', name, 60], ['device', device, 100]] as const) {
-    if (value !== undefined && (typeof value !== 'string' || value.length > max)) return text(`${field} is text of at most ${max} characters.`)
+    if (value !== undefined && (typeof value !== 'string' || value.length > max)) return say.failed(`${field} is text of at most ${max} characters.`)
   }
-  if (args.args !== undefined && (typeof args.args !== 'object' || args.args === null || Array.isArray(args.args))) return text('args is an object of the action\'s arguments.')
+  if (args.args !== undefined && (typeof args.args !== 'object' || args.args === null || Array.isArray(args.args))) return say.failed('args is an object of the action\'s arguments.')
 
   if (connector === undefined) {
-    if (name !== undefined) return text('Give the connector with the name, or neither to list what you can do.')
+    if (name !== undefined) return say.failed('Give the connector with the name, or neither to list what you can do.')
     const listed = await askHub($, 'GET', '/v1/actions', undefined, signal)
-    if (!listed.ok) return text(listed.text)
+    if (!listed.ok) return lost(listed)
     const actions = asList(asRecord(listed.data).items)
-    if (actions.length === 0) return text('Nothing can be done through Mini Hub now: what Mini may use is switched off. The owner can change this in Mini Hub > Permissions.')
+    if (actions.length === 0) return say.done('Nothing can be done through Mini Hub now: what Mini may use is switched off. The owner can change this in Mini Hub > Permissions.')
     // The plain names of the switches, from the hub's own list of them.
     const labels = new Map<string, string>()
     const grants = await askHub($, 'GET', '/v1/grants', undefined, signal)
@@ -545,33 +563,33 @@ async function serveAct($: Engine, args: Record<string, unknown>, signal: AbortS
       const schema = asRecord(a.args)
       lines.push(`  arguments: ${JSON.stringify({ properties: schema.properties ?? {}, ...(schema.required === undefined ? {} : { required: schema.required }) })}`)
     }
-    return text(lines.join('\n'))
+    return say.done(lines.join('\n'))
   }
-  if (name === undefined) return text('Give the name of the action with the connector, or neither to list what you can do.')
+  if (name === undefined) return say.failed('Give the name of the action with the connector, or neither to list what you can do.')
 
   const done = await askHub($, 'POST', '/v1/actions', { connector, name, ...(device === undefined ? {} : { device }), ...(args.args === undefined ? {} : { args: args.args }) }, signal)
-  if (!done.ok) return text(done.text)
+  if (!done.ok) return lost(done)
   const json = done.data === undefined ? 'Done.' : JSON.stringify(done.data)
   const shown = json.length > MAX_ACT_CHARS ? `${json.slice(0, MAX_ACT_CHARS)}\n(Cut at 20,000 characters.)` : json
   // What a mail account gives back is other people's words.
-  return connector === 'mail' ? withUntrusted(shown) : text(shown)
+  return connector === 'mail' ? withUntrusted(shown) : say.done(shown)
 }
 
 /** hub_log: Mini's own requests to the hub and how each went, newest first. */
 async function serveLog($: Engine, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
-  if (args.since !== undefined && (typeof args.since !== 'string' || args.since.length > 100)) return text(badWhen('since'))
+  if (args.since !== undefined && (typeof args.since !== 'string' || args.since.length > 100)) return say.failed(badWhen('since'))
   const now = await $.clock.now()
   const sinceToday = args.since === undefined || String(args.since).trim().toLowerCase() === 'today'
   const since = parseWhen(args.since === undefined ? 'today' : String(args.since), now, false)
-  if (since === 'bad') return text(badWhen('since'))
+  if (since === 'bad') return say.failed(badWhen('since'))
   const limit = args.limit ?? 30
-  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) return text('limit is 1 to 100.')
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) return say.failed('limit is 1 to 100.')
   const got = await askHub($, 'GET', `/v1/audit?${q('after', since)}&${q('limit', limit)}`, undefined, signal)
-  if (!got.ok) return text(got.text)
+  if (!got.ok) return lost(got)
   const rows = asList(asRecord(got.data).items)
-  if (rows.length === 0) return text(sinceToday ? 'Nothing yet today.' : NOTHING)
+  if (rows.length === 0) return say.done(sinceToday ? 'Nothing yet today.' : NOTHING)
   const today = dayOf(now)
-  return text(
+  return say.done(
     rows
       .map(r => {
         const at = num(r.at)
@@ -585,9 +603,9 @@ async function serveLog($: Engine, args: Record<string, unknown>, signal: AbortS
 
 /** Serves one of the hub tools. A subagent is refused: the owner watches the main conversation. */
 export async function serveHub($: Engine, tool: HubTool, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
-  if (typeof input.agentId === 'string') return { deny: MAIN_ONLY }
+  if (typeof input.agentId === 'string') return denyWithStatus(MAIN_ONLY)
   // Only Mini's own session (the one the companion keeps, MINI_BOT_ROLE=main) reads and acts through the hub.
-  if (!(await isMainSession($))) return { deny: NOT_MINI }
+  if (!(await isMainSession($))) return denyWithStatus(NOT_MINI)
   const { tool: _tool, tool_use_id: _id, agentId: _agent, consent: _consent, requestMeta: _meta, ...args } = input
   switch (tool) {
     case 'hub_status':

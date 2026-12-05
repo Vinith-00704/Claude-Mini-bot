@@ -14,6 +14,7 @@ import { commandCheck, modelCheck, pump, replyPiece, stepStarted, toolFinished, 
 import { connect } from './lib/client'
 import { controlTool, endControl, MAIN_ONLY, serveControl, TOOLS } from './lib/computer'
 import { loadConfig } from './lib/config'
+import { denyWithStatus } from './lib/outcome'
 import { HUB_TOOLS, hubInstalled, hubTool, serveHub } from './lib/hub'
 import { runCommand } from './lib/commands'
 import { startRuntime, stopRuntime, syncConfig } from './lib/lifecycle'
@@ -136,7 +137,7 @@ export const register: Register = on => {
       // Mini Hub's tools are the PC's: on the phone they do not exist.
       const hub = hubTool(String(e.tool))
       if (hub) {
-        if ((await platformOf($)) !== 'pc') return { deny: PHONE_DENY }
+        if ((await platformOf($)) !== 'pc') return denyWithStatus(PHONE_DENY)
         return await serveHub($, hub, e as unknown as Record<string, unknown>, next.signal)
       }
       if ((await platformOf($)) === 'android') {
@@ -146,7 +147,7 @@ export const register: Register = on => {
         if (phone && typeof (e as unknown as Record<string, unknown>).agentId === 'string') return { deny: MAIN_ONLY }
         if (phone) return await servePhone($, phone, e as unknown as Record<string, unknown>, next.signal)
         const pcOnly = controlTool(String(e.tool))
-        if (pcOnly && !isSharedTool(pcOnly)) return { deny: PHONE_DENY }
+        if (pcOnly && !isSharedTool(pcOnly)) return denyWithStatus(PHONE_DENY)
       }
       const control = controlTool(String(e.tool))
       if (control) return await serveControl($, control, e as unknown as Record<string, unknown>, next.signal)

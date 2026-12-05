@@ -6,6 +6,10 @@
 
 export const PHASES = ['idle', 'sending', 'thinking', 'working', 'completed', 'error']
 
+// How the last Mini tool went, as its answer to Claude said (the Status line, see hooks/lib/outcome.ts). The bot shows
+// 'failed' and 'waiting for you' beside its reply; the others are kept so the report is whole.
+export const OUTCOMES = ['done', 'not checked', 'failed', 'waiting for you', 'refused']
+
 // A finished or failed turn settles back to idle on its own, so the bot does
 // not look busy for ever. The response preview stays until the next prompt.
 const SETTLE_MS = 10_000
@@ -14,10 +18,18 @@ const MAX_PREVIEW = 20000
 
 const fail = (status, error) => Object.assign(new Error(error), { status })
 
+/** Throws a 400 with a plain sentence unless `outcome` is one of the five words, null or left out. */
+export function checkOutcome(outcome) {
+  if (outcome === undefined || outcome === null || OUTCOMES.includes(outcome)) return
+  throw fail(400, `outcome is one of: ${OUTCOMES.join(', ')}, or null`)
+}
+
 export class Activity {
   #now
-  #current = { phase: 'idle', id: null, detail: '', source: 'claude', updatedAt: 0 }
+  #current = { phase: 'idle', id: null, detail: '', source: 'claude', outcome: null, updatedAt: 0 }
   #preview = null
+  // The prompt the last report named (the runtime's own reports name none and leave it as it was).
+  #turnId = null
 
   constructor({ now = Date.now } = {}) {
     this.#now = now
@@ -26,14 +38,22 @@ export class Activity {
   /**
    * `preview` is `{ text, isError }` for a turn the bot started; `undefined` leaves it, `null` clears it.
    * `partial` marks a reply still being written: it is shown as it grows, and nothing acts on it until the whole one comes.
+   * `outcome` is how the last Mini tool went (one of OUTCOMES), or null; a report that leaves it out keeps it until a new
+   * prompt starts (phase 'sending', a new prompt id, or a turn that begins after another has ended), so it is still there
+   * beside the final reply.
    */
-  set({ phase, id = null, detail = '', source = 'claude', preview } = {}) {
+  set({ phase, id = null, detail = '', source = 'claude', preview, outcome } = {}) {
     if (!PHASES.includes(phase)) throw fail(400, `phase is one of: ${PHASES.join(', ')}`)
+    checkOutcome(outcome)
+    const nextId = typeof id === 'string' ? id.slice(0, 64) : null
+    const newPrompt = phase === 'sending' || (nextId !== null && nextId !== this.#turnId) || (phase === 'thinking' && this.#current.phase !== 'thinking' && this.#current.phase !== 'working')
+    if (nextId !== null) this.#turnId = nextId
     this.#current = {
       phase,
-      id: typeof id === 'string' ? id.slice(0, 64) : null,
+      id: nextId,
       detail: typeof detail === 'string' ? detail.slice(0, MAX_DETAIL) : '',
       source: source === 'bot' ? 'bot' : 'claude',
+      outcome: outcome === undefined ? (newPrompt ? null : this.#current.outcome) : outcome,
       updatedAt: this.#now(),
     }
     if (preview === null) this.#preview = null

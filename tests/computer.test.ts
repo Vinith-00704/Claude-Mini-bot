@@ -130,16 +130,16 @@ test('a step says what was done and shows the screen after it; a refusal is pass
   const { call, answer, requests } = await world($, on)
   answer({ ...seen, did: 'Click "Save" in Excel' })
   const done = await call('computer_act', { action: 'click', element: 1, why: 'to save' })
-  expect((done.result as any[])[1].text).toMatch(/^Done: Click "Save" in Excel\. The screen after it:/)
+  expect((done.result as any[])[1].text).toMatch(/^Status: not checked\n(?:Status lines: [^\n]*\n)?Done: Click "Save" in Excel\. The screen after it:/)
   const act = requests.find(r => r.path === '/v1/computer/act')!
   expect(act.body).toEqual({ action: 'click', element: 1, why: 'to save' })
 
   answer({ done: true, ok: false, refused: true, error: 'Not done: chrome is not one of the apps allowed for this task (excel).' })
   const refused = await call('computer_act', { action: 'click', x: 1, y: 1, why: 'x' })
-  expect((refused.result as any[])[0].text).toMatch(/^Not done: chrome is not one of the apps allowed/)
+  expect((refused.result as any[])[0].text).toMatch(/^Status: refused\n(?:Status lines: [^\n]*\n)?Not done: chrome is not one of the apps allowed/)
 
   const bad = await call('computer_act', { action: 'click', x: 1, y: 1, why: 'refuse me' })
-  expect((bad.result as any[])[0].text).toMatch(/^Not done: why is a short description/)
+  expect((bad.result as any[])[0].text).toMatch(/^Status: failed\n(?:Status lines: [^\n]*\n)?Not done: why is a short description/)
 })
 
 test('control is asked for in the bot, and ends with the turn that asked for it', async ($, on) => {
@@ -147,7 +147,7 @@ test('control is asked for in the bot, and ends with the turn that asked for it'
   await $.turn.start({ turnId: 't1', text: 'make a chart in excel' })
   answer({ done: true, ok: true, granted: true, level: 'step', apps: ['excel'] })
   const res = await call('computer_start', { task: 'Make a chart', apps: ['excel'] })
-  expect((res.result as any[])[0].text).toMatch(/^Control granted for this task\. Apps: excel\. the person approves every step/)
+  expect((res.result as any[])[0].text).toMatch(/^Status: done\n(?:Status lines: [^\n]*\n)?Control granted for this task\. Apps: excel\. the person approves every step/)
   expect(toasts.join(' ')).toMatch(/answer in the bot/)
   await $.turn.complete({ turnId: 't1', answer: 'done', durationMs: 5, isAborted: false, reason: 'answer' })
   const stop = requests.filter(r => r.path === '/v1/computer/stop')

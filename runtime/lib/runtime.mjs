@@ -10,7 +10,7 @@ import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } fro
 import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { activeProfile, adoptAddon, adoptBot, adoptMove, applyOp, configKey, designAddon, designBot, designMove, keepWhatACopyCannotHold, lookFor, normalizeConfig, plainText, sameChoices } from '../../shared/config.mjs'
 import { ADDONS, CLIPS, HABITS } from '../../shared/wardrobe.mjs'
-import { Activity, Voice } from './activity.mjs'
+import { Activity, checkOutcome, Voice } from './activity.mjs'
 import { check, newToken, sameToken } from './auth.mjs'
 import { createAutostart } from './autostart.mjs'
 import { Briefing } from './briefing.mjs'
@@ -660,6 +660,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       return state()
     },
     'POST /v1/activity': body => {
+      checkOutcome(body.outcome)
       // A turn the person started in a terminal says that is the session they are using.
       if (typeof body.session === 'string' && body.phase === 'thinking' && body.source !== 'bot') prompts.noteActive(body.session)
       if (prompts.isTarget(body.session)) activity.set(body)

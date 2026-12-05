@@ -9,6 +9,7 @@
 
 import { connect, request, type Link } from './client'
 import { loadConfig } from './config'
+import { denyWithStatus, withStatus, withStatusBlocks } from './outcome'
 import { activeProfile, findProfile } from './profiles'
 import {
   ADDON_MAX_HEIGHT,
@@ -315,7 +316,29 @@ export const controlTool = (tool: string): ControlTool | null => {
   return TOOLS.some(t => t.name === name) ? (name as ControlTool) : null
 }
 
-const text = (t: string): ToolAnswer => ({ result: [{ type: 'text', text: t }] })
+/** An answer with its status line (see outcome.ts): one of these at each place a tool answers. */
+const say = {
+  done: (t: string): ToolAnswer => withStatus('done', t),
+  unchecked: (t: string): ToolAnswer => withStatus('not checked', t),
+  failed: (t: string): ToolAnswer => withStatus('failed', t),
+  waiting: (t: string): ToolAnswer => withStatus('waiting for you', t),
+  refused: (t: string): ToolAnswer => withStatus('refused', t),
+}
+
+/** A route that said no to the request itself: 403 is a rule (a gate), anything else is a failure. */
+const askedFailed = (status: number, t: string): ToolAnswer => withStatus(status === 403 ? 'refused' : 'failed', t)
+
+/** The person's own no or silence, or a rule, as the companion words it (the flags are set where it refuses). */
+const SAID_NO = /^The person (said no|did not answer)| is never read /
+
+/** A ticket that ended without success: a refusal when the person or a rule said no, otherwise a failure. */
+function ticketFailed(done: { error?: string; [key: string]: unknown }, fallback: string): ToolAnswer {
+  const why = String(done.error ?? fallback)
+  // No answer, a time-out, a bot that stopped answering: the step may already have been taken, so it is not "failed".
+  if (done.unknown === true) return withStatus('not checked', `${why.replace(/[.\s]*$/, '.')} It may or may not have happened: look at the screen before you do it again.`)
+  const no = done.refused === true || done.skipped === true || done.granted === false || SAID_NO.test(why)
+  return withStatus(no ? 'refused' : 'failed', why)
+}
 
 type RoutineView = { id: string; kind: 'say' | 'ask'; text: string; when: string; repeats: boolean }
 
@@ -331,6 +354,15 @@ async function waitForCard<T>($: Engine, link: Link, ticket: string, signal: Abo
     if (!reply.ok) return null
     if (reply.data.done) return reply.data
   }
+}
+
+/**
+ * The wait for the person's answer ended with none. If the turn was interrupted, the question may still be open in the
+ * bot: that is "waiting for you", and the answer says so. Otherwise the bot stopped answering, and nobody knows.
+ */
+function unanswered(signal: AbortSignal, nothing: string, open: string): ToolAnswer {
+  if (signal.aborted) return say.waiting(`Interrupted. ${nothing} ${open}`)
+  return say.unchecked('The Mini Bot stopped answering, so it is not known whether the person answered. Look at the bot before you try again.')
 }
 
 /** In one line: the bot's own moves (name, trigger), its own add-ons (name, slot), and what the crab is wearing. */
@@ -370,38 +402,38 @@ export function describeBot(profile: Profile, others: string[]): string {
 /** Reads the page in front, as words. */
 async function servePage($: Engine, link: Link, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
   const asked = await request<{ ticket: string }>($, link, 'POST', '/v1/page/read', args)
-  if (!asked.ok) return text(`Not read: ${asked.error}.`)
+  if (!asked.ok) return askedFailed(asked.status, `Not read: ${asked.error}.`)
   const done = await waitFor($, link, asked.data.ticket, signal)
-  if (done === null) return text('Interrupted.')
-  if (done.ok === false || done.error) return text(String(done.error ?? 'The page was not read.'))
+  if (done === null) return say.waiting("Interrupted. The person may still be asked in the bot whether you may read the page, and they can still answer it. Nothing was read for you.")
+  if (done.ok === false || done.error) return ticketFailed(done, 'The page was not read.')
   const words = typeof done.text === 'string' ? done.text : ''
   const what = `"${String(done.title ?? '')}" (${String(done.app ?? done.process ?? '')})`
   if (words.trim().length < 80) {
-    return text(`${what} gave no words: it draws its content as a picture, or keeps it to itself. Use screen_look to see it instead, and say that you can only see the part on the screen.`)
+    return say.failed(`${what} gave no words: it draws its content as a picture, or keeps it to itself. Use screen_look to see it instead, and say that you can only see the part on the screen.`)
   }
   const head = [`Page: ${what}`]
   if (typeof done.url === 'string' && done.url) head.push(`Address: ${done.url}`)
   head.push(done.truncated === true ? `Only the first ${words.length} characters are here: the page goes on after this, so say that your answer covers the first part.` : `${words.length} characters, the whole page.`)
-  return text(`${head.join('\n')}\n\n${words}\n\n----------------------------------------\n${UNTRUSTED_PAGE}`)
+  return say.done(`${head.join('\n')}\n\n${words}\n\n----------------------------------------\n${UNTRUSTED_PAGE}`)
 }
 
 /** Shows a designed bot to the person, and says what they answered. */
 async function serveDesign($: Engine, link: Link, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
   const asked = await request<{ ticket: string }>($, link, 'POST', '/v1/bots/design', args)
-  if (!asked.ok) return text(asked.status === 400 ? `The design was not shown: ${asked.error} Put that right and call design_bot again.` : `The design could not be shown: ${asked.error}.`)
+  if (!asked.ok) return askedFailed(asked.status, asked.status === 400 ? `The design was not shown: ${asked.error} Put that right and call design_bot again.` : `The design could not be shown: ${asked.error}.`)
   $.ui.toast('Mini Bot: look at the preview beside the bot')
   const answer = await waitForCard<{ name?: string; isNew?: boolean }>($, link, asked.data.ticket, signal)
-  if (answer === null) return text('Interrupted. Nothing changed.')
-  if (answer.error) return text(`It could not be used: ${answer.error}`)
+  if (answer === null) return unanswered(signal, 'Nothing changed yet.', 'The preview may still be beside the bot, and the person can still press Use it.')
+  if (answer.error) return say.failed(`It could not be used: ${answer.error}`)
   switch (answer.choice) {
     case 'use':
-      return text(`The person chose it: ${answer.name ?? 'the bot'} is now the bot on their screen${answer.isNew ? ', and their other bots are still there (right-click the bot, Change bot)' : ''}.`)
+      return say.done(`The person chose it: ${answer.name ?? 'the bot'} is now the bot on their screen${answer.isNew ? ', and their other bots are still there (right-click the bot, Change bot)' : ''}.`)
     case 'again':
-      return text('The person wants another try. If they have not said what to change, ask them in a sentence; otherwise make a clearly different design and call design_bot again.')
+      return say.refused('The person wants another try. If they have not said what to change, ask them in a sentence; otherwise make a clearly different design and call design_bot again.')
     case 'timeout':
-      return text('The person did not answer, and the preview is gone. Nothing changed. Ask before showing another.')
+      return say.refused('The person did not answer, and the preview is gone. Nothing changed. Ask before showing another.')
     default:
-      return text('The person did not take it. Nothing changed.')
+      return say.refused('The person did not take it. Nothing changed.')
   }
 }
 
@@ -410,26 +442,26 @@ async function serveTeach($: Engine, link: Link, tool: 'design_move' | 'design_a
   const isMove = tool === 'design_move'
   const what = isMove ? 'move' : 'add-on'
   const asked = await request<{ ticket: string }>($, link, 'POST', isMove ? '/v1/moves/design' : '/v1/addons/design', args)
-  if (!asked.ok) return text(asked.status === 400 ? `The ${what} was not shown: ${asked.error} Put that right and call ${tool} again.` : `The ${what} could not be shown: ${asked.error}.`)
+  if (!asked.ok) return askedFailed(asked.status, asked.status === 400 ? `The ${what} was not shown: ${asked.error} Put that right and call ${tool} again.` : `The ${what} could not be shown: ${asked.error}.`)
   $.ui.toast('Mini Bot: look at the preview beside the bot')
   const answer = await waitForCard<{ name?: string; bot?: string; isNew?: boolean }>($, link, asked.data.ticket, signal)
-  if (answer === null) return text('Interrupted. Nothing changed.')
-  if (answer.error) return text(`It could not be used: ${answer.error}`)
+  if (answer === null) return unanswered(signal, 'Nothing changed yet.', 'The preview may still be beside the bot, and the person can still press Use it.')
+  if (answer.error) return say.failed(`It could not be used: ${answer.error}`)
   const bot = answer.bot ?? 'the bot'
   const name = answer.name ?? `the ${what}`
   switch (answer.choice) {
     case 'use':
-      return text(
+      return say.done(
         isMove
           ? `The person chose it: ${bot} ${answer.isNew === false ? `has the changed move ${name}` : `has learned the move ${name}`}. It can be switched off or deleted in Customize > Moves.`
           : `The person chose it: ${bot} is wearing ${name} now, and it is kept in the wardrobe (Customize > Dress up).`,
       )
     case 'again':
-      return text(`The person wants another try. If they have not said what to change, ask them in a sentence; otherwise make a clearly different ${what} and call ${tool} again.`)
+      return say.refused(`The person wants another try. If they have not said what to change, ask them in a sentence; otherwise make a clearly different ${what} and call ${tool} again.`)
     case 'timeout':
-      return text('The person did not answer, and the preview is gone. Nothing changed. Ask before showing another.')
+      return say.refused('The person did not answer, and the preview is gone. Nothing changed. Ask before showing another.')
     default:
-      return text('The person did not take it. Nothing changed.')
+      return say.refused('The person did not take it. Nothing changed.')
   }
 }
 
@@ -437,20 +469,21 @@ async function serveTeach($: Engine, link: Link, tool: 'design_move' | 'design_a
 async function serveRoutines($: Engine, link: Link, tool: ControlTool, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
   if (tool === 'list_routines') {
     const reply = await request<{ routines: RoutineView[] }>($, link, 'GET', '/v1/routines')
-    if (!reply.ok) return text(`Could not read them: ${reply.error}.`)
-    return text(reply.data.routines.length ? reply.data.routines.map((r, i) => describeRoutine(r, i + 1)).join('\n') : 'There are no routines.')
+    if (!reply.ok) return say.failed(`Could not read them: ${reply.error}.`)
+    return say.done(reply.data.routines.length ? reply.data.routines.map((r, i) => describeRoutine(r, i + 1)).join('\n') : 'There are no routines.')
   }
   if (tool === 'remove_routine') {
     const reply = await request<{ removed: RoutineView }>($, link, 'POST', '/v1/routines/remove', args)
-    return text(reply.ok ? `Removed: ${describeRoutine(reply.data.removed)}` : `Not removed: ${reply.error}.`)
+    return reply.ok ? say.done(`Removed: ${describeRoutine(reply.data.removed)}`) : askedFailed(reply.status, `Not removed: ${reply.error}.`)
   }
   const reply = await request<{ routine?: RoutineView; ticket?: string }>($, link, 'POST', '/v1/routines', args)
-  if (!reply.ok) return text(`Not added: ${reply.error}.`)
-  if (reply.data.routine) return text(`Added: ${describeRoutine(reply.data.routine)}`)
+  if (!reply.ok) return askedFailed(reply.status, `Not added: ${reply.error}.`)
+  if (reply.data.routine) return say.done(`Added: ${describeRoutine(reply.data.routine)}`)
   $.ui.toast('Mini Bot: answer in the bot to add the routine')
   const answer = await waitForCard<{ routine?: RoutineView }>($, link, reply.data.ticket!, signal)
-  if (answer?.routine) return text(`Added: ${describeRoutine(answer.routine)}`)
-  return text(answer?.error ? `Not added: ${answer.error}.` : 'The person did not add it. Do not ask again unless they want you to.')
+  if (answer?.routine) return say.done(`Added: ${describeRoutine(answer.routine)}`)
+  if (answer === null) return unanswered(signal, 'Nothing was added yet.', 'The question may still be open in the bot, and the person can still answer it.')
+  return answer.error ? say.failed(`Not added: ${answer.error}.`) : say.refused('The person did not add it. Do not ask again unless they want you to.')
 }
 
 const LEVELS: Record<string, string> = {
@@ -510,7 +543,7 @@ async function waitFor($: Engine, link: Link, ticket: string, signal: AbortSigna
   for (;;) {
     if (signal.aborted) return null
     const reply = await request<{ done: boolean } & Record<string, unknown>>($, link, 'GET', `/v1/computer/ticket?id=${encodeURIComponent(ticket)}&wait=${POLL_MS}`)
-    if (!reply.ok) return { done: true, ok: false, error: reply.status === 0 ? 'The Mini Bot stopped answering.' : reply.error }
+    if (!reply.ok) return { done: true, ok: false, unknown: true, error: reply.status === 0 ? 'The Mini Bot stopped answering.' : reply.error }
     if (reply.data.done) return reply.data as Done
   }
 }
@@ -519,39 +552,39 @@ let mayBeControlling = false
 
 /** Serves one of the tools. */
 export async function serveControl($: Engine, tool: ControlTool, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
-  if (typeof input.agentId === 'string') return { deny: MAIN_ONLY }
+  if (typeof input.agentId === 'string') return denyWithStatus(MAIN_ONLY)
   if (tool === 'get_bot') {
     const config = await loadConfig($)
     const named = typeof input.name === 'string' ? input.name.trim() : ''
     const wanted = named !== '' ? findProfile(config, named) : activeProfile(config)
-    if (!wanted) return text(`There is no bot called "${named.slice(0, 40)}". The bots are: ${config.profiles.map(p => p.name).join(', ')}.`)
-    return text(describeBot(wanted, config.profiles.filter(p => p.id !== wanted.id).map(p => p.name)))
+    if (!wanted) return say.failed(`There is no bot called "${named.slice(0, 40)}". The bots are: ${config.profiles.map(p => p.name).join(', ')}.`)
+    return say.done(describeBot(wanted, config.profiles.filter(p => p.id !== wanted.id).map(p => p.name)))
   }
   const link = await connect($)
-  if (!link) return text('The Mini Bot is not running, so this cannot be done. The person can start it with /mini-bot start.')
+  if (!link) return say.failed('The Mini Bot is not running, so this cannot be done. The person can start it with /mini-bot start.')
   const health = await request<{ version: number }>($, link, 'GET', '/v1/health')
   if (health.ok && health.data.version < MIN_CONTROL_VERSION) {
-    return text('The Mini Bot running now is older and cannot control the computer. The person can run /mini-bot stop, then /mini-bot start.')
+    return say.refused('The Mini Bot running now is older and cannot control the computer. The person can run /mini-bot stop, then /mini-bot start.')
   }
 
   const { tool: _tool, tool_use_id: _id, agentId: _agent, consent: _consent, requestMeta: _meta, ...args } = input
   if (tool === 'add_routine' || tool === 'list_routines' || tool === 'remove_routine') {
-    if (health.ok && health.data.version < 5) return text('The Mini Bot running now is older and has no routines. The person can run /mini-bot stop, then /mini-bot start.')
+    if (health.ok && health.data.version < 5) return say.refused('The Mini Bot running now is older and has no routines. The person can run /mini-bot stop, then /mini-bot start.')
     return serveRoutines($, link, tool, args, signal)
   }
   if (tool === 'read_page' || tool === 'design_bot') {
-    if (health.ok && health.data.version < MIN_PAGE_VERSION) return text('The Mini Bot running now is older and cannot do that. The person can run /mini-bot stop, then /mini-bot start.')
+    if (health.ok && health.data.version < MIN_PAGE_VERSION) return say.refused('The Mini Bot running now is older and cannot do that. The person can run /mini-bot stop, then /mini-bot start.')
     return tool === 'read_page' ? servePage($, link, args, signal) : serveDesign($, link, args, signal)
   }
   if (tool === 'design_move' || tool === 'design_addon') {
-    if (health.ok && health.data.version < MIN_ALIVE_VERSION) return text('The Mini Bot running now is older and cannot do that. The person can run /mini-bot stop, then /mini-bot start.')
+    if (health.ok && health.data.version < MIN_ALIVE_VERSION) return say.refused('The Mini Bot running now is older and cannot do that. The person can run /mini-bot stop, then /mini-bot start.')
     return serveTeach($, link, tool, args, signal)
   }
   if (tool === 'computer_stop') {
     mayBeControlling = false
     const reply = await request<{ wasRunning: boolean; actions?: number }>($, link, 'POST', '/v1/computer/stop', { reason: 'Claude finished', summary: args.summary })
-    if (!reply.ok) return text(`Could not end control: ${reply.error}.`)
-    return text(reply.data.wasRunning ? `Control ended after ${reply.data.actions ?? 0} steps. The frame around the screen is gone.` : 'There was no control to end.')
+    if (!reply.ok) return say.failed(`Could not end control: ${reply.error}.`)
+    return say.done(reply.data.wasRunning ? `Control ended after ${reply.data.actions ?? 0} steps. The frame around the screen is gone.` : 'There was no control to end.')
   }
 
   const PATHS: Partial<Record<ControlTool, string>> = {
@@ -562,34 +595,41 @@ export async function serveControl($: Engine, tool: ControlTool, input: Record<s
     show_on_screen: '/v1/screen/point',
   }
   const asked = await request<{ ticket: string }>($, link, 'POST', PATHS[tool]!, args)
-  if (!asked.ok) return text(`Not done: ${asked.error}.`)
+  if (!asked.ok) return askedFailed(asked.status, `Not done: ${asked.error}.`)
   if (tool === 'computer_start') {
     mayBeControlling = true
     $.ui.toast('Mini Bot: answer in the bot to let Claude use your PC')
   }
   const done = await waitFor($, link, asked.data.ticket, signal)
   if (done === null) {
-    // The person interrupted the turn: control ends with it.
+    // The person interrupted the turn: control ends with it (and its questions with it). A look at the screen has no control to end:
+    // the question about it stays on the person's screen.
+    const had = mayBeControlling
     await endControl($, 'the turn was interrupted')
-    return text('Interrupted. Control has ended.')
+    const ended = had ? 'Control has ended. ' : ''
+    if (tool === 'screen_look') return say.waiting(`Interrupted. ${ended}The person may still be asked in the bot whether you may see their screen, and they can still answer it. Nothing was looked at for you.`)
+    if (tool === 'computer_start') return say.unchecked('Interrupted. Control has ended, and the question to the person is closed. Nothing was granted that you can rely on: ask again only if the person wants it.')
+    if (tool === 'show_on_screen') return say.unchecked('Interrupted. The ring may or may not have been shown: look before you point again.')
+    return say.unchecked(`Interrupted. ${ended}The last step may or may not have been taken: look at the screen before you go on.`)
   }
-  if (done.ok === false || done.error) return text(String(done.error ?? 'Not done.'))
+  if (done.ok === false || done.error) return ticketFailed(done, 'Not done.')
 
   if (tool === 'computer_start') {
-    if (done.granted !== true) return text(String(done.error ?? 'The person did not allow control.'))
+    if (done.granted !== true) return say.refused(String(done.error ?? 'The person did not allow control.'))
     const level = String(done.level)
     if ((done.apps as string[])[0] === 'any app') {
-      return text('Control granted, with the full access the person gave: any app except the ones that are never controlled, and no step is asked about. A frame around the screen shows the person that you are in control; if they move the mouse, control pauses until they hand it back. Next: computer_look. Call computer_stop with a summary when done.')
+      return say.done('Control granted, with the full access the person gave: any app except the ones that are never controlled, and no step is asked about. A frame around the screen shows the person that you are in control; if they move the mouse, control pauses until they hand it back. Next: computer_look. Call computer_stop with a summary when done.')
     }
-    return text(
+    return say.done(
       `Control granted for this task. Apps: ${(done.apps as string[]).join(', ')}. ${LEVELS[level] ?? ''}. A frame around the screen shows the person that you are in control; if they move the mouse, control pauses until they hand it back. Next: computer_look. Call computer_stop with a summary when done.`,
     )
   }
-  if (tool === 'computer_look' || tool === 'screen_look') return { result: describeScreen(done as Seen, 'The screen now:') }
-  if (tool === 'show_on_screen') return text('The person sees the ring and your words on the screen. Wait for them to do it and tell you, or look again.')
+  if (tool === 'computer_look' || tool === 'screen_look') return withStatusBlocks('done', describeScreen(done as Seen, 'The screen now:'))
+  if (tool === 'show_on_screen') return say.unchecked('The ring and your words were put on the screen. Whether the person saw them is not known: wait for them to do it and tell you, or look again.')
   // A step: what was done, then the screen after it (unless Claude asked not to look).
+  // The bot says the step was taken; whether it did what was meant is not known (the screen after it, if given, shows that).
   const did = `Done: ${String(done.did ?? 'the step')}.`
-  return done.image ? { result: describeScreen(done as Seen, `${did} The screen after it:`) } : text(did)
+  return done.image ? withStatusBlocks('not checked', describeScreen(done as Seen, `${did} The screen after it:`)) : say.unchecked(`${did} What it did is not checked: look at the screen.`)
 }
 
 /** Ends any control still running, when the turn ends or is interrupted: control never outlives the turn that asked for it. */

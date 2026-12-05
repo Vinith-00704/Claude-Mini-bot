@@ -8,6 +8,7 @@
 import { connect, dataDir, getState, request, type Link } from './client'
 import { describeRoutine } from './computer'
 import { adoptRuntimeConfig, startRuntime } from './lifecycle'
+import { denyWithStatus } from './outcome'
 import type { Engine, RuntimeState } from './types'
 
 const MIN_VERSION = 5
@@ -81,7 +82,7 @@ export async function guardFullAccess($: Engine, input: Record<string, unknown>,
   const state = await getState($)
   if (!state?.trust?.full) return null
   const answer = await answerPermission($, { tool_name: String(input.tool), tool_input: input }, signal, `Full access is on, and this may ${why}. Claude wants to`)
-  return answer.decision.behavior === 'allow' ? null : { deny: answer.decision.message }
+  return answer.decision.behavior === 'allow' ? null : denyWithStatus(answer.decision.message)
 }
 
 /** Asks the person in the bot. Claude Code carries on when they answer, and takes no answer as no. */
