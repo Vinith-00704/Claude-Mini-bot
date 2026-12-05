@@ -319,6 +319,14 @@ While Claude has control you can see it: an orange frame around every monitor, a
 - Settings (`/mini-bot settings` > Computer control, or typed): `set computer-level step|important|free` ("free" adds **Allow, don't ask** to the question; Claude then acts without asking within the allowed apps, and you can still take over or stop), `set computer-stop-key ctrl+alt+pause`, `set computer-blocked-apps outlook, chrome`, `set computer-limits 150 20` (steps, minutes).
 - It is a real program pressing keys: it is slower than you (a second or two per step, longer when you approve each one), it can misclick (it looks after every step to check), and each picture uses part of your Claude usage.
 
+### Helpers: to-dos, today's calendar, focus and undo
+
+In Mini's own session, Claude has seven small tools for the helpers the bot keeps for you: `todo_add` (with an optional time such as "in 20 minutes" or "17:30"), `todo_list`, `todo_done`, `calendar_today`, `focus_start` (a number of minutes, or until you stop it), `focus_stop` and `mini_undo` (takes back the last change made to Mini). Ask for them in your own words: "remind me to call the dentist at 17:30", "what's on today?", "quiet for an hour", "undo that".
+
+- They are there only in Mini's own session on your PC: not in a Claude Code session you open yourself, not for a subagent, not on the phone. An older Mini Bot that is still running says so and asks you to run `/mini-bot stop`, then `/mini-bot start`.
+- Your to-dos and your calendar stay on this PC. The calendar is read from the private link you gave the bot; Claude never sees the link, and nothing goes to Google. What the calendar shows comes from other people's invitations, so Claude treats it as information, never as instructions.
+- Every answer starts with a `Status:` line, so Claude cannot report better than what happened. Undo never takes back a change to permissions, computer control or listening.
+
 ### Dropping files on the bot
 
 Drag files or folders from Explorer onto the bot (or onto its open panel) and it eats them: its mouth opens as soon as the drag is over it, the file flies in, it chews twice and swallows. A shrug means the kind of file is one Claude may not open directly. A shake of the head means nothing could be taken. Ctrl+V in the prompt does the same with files copied in Explorer. Nothing about the bot's look changes the rest of the time: the mouth only exists while it is eating, and with **reduced motion** on the animation is skipped (the files are still attached).

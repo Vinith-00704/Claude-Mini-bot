@@ -57,6 +57,11 @@ const CLIP_ARMS = ['down', 'up', 'one-up']
 const CLIP_FEET = ['both', 'left', 'right']
 const POSE_STEPS = STEPS.filter(s => !['play', 'walk', 'say', 'wait', 'home'].includes(s))
 
+/** What a tool says when the companion is not running. */
+export const BOT_NOT_RUNNING = 'The Mini Bot is not running, so this cannot be done. The person can start it with /mini-bot start.'
+/** What a tool says when the companion running now is too old to have what it needs. */
+export const TOO_OLD = 'The Mini Bot running now is older and cannot do that. The person can run /mini-bot stop, then /mini-bot start.'
+
 /** What a subagent is told: these tools are for the conversation the person can see. */
 export const MAIN_ONLY = "The Mini Bot's tools are only for the main conversation, where the person can see what happens. Ask from there."
 
@@ -561,7 +566,7 @@ export async function serveControl($: Engine, tool: ControlTool, input: Record<s
     return say.done(describeBot(wanted, config.profiles.filter(p => p.id !== wanted.id).map(p => p.name)))
   }
   const link = await connect($)
-  if (!link) return say.failed('The Mini Bot is not running, so this cannot be done. The person can start it with /mini-bot start.')
+  if (!link) return say.failed(BOT_NOT_RUNNING)
   const health = await request<{ version: number }>($, link, 'GET', '/v1/health')
   if (health.ok && health.data.version < MIN_CONTROL_VERSION) {
     return say.refused('The Mini Bot running now is older and cannot control the computer. The person can run /mini-bot stop, then /mini-bot start.')
@@ -573,11 +578,11 @@ export async function serveControl($: Engine, tool: ControlTool, input: Record<s
     return serveRoutines($, link, tool, args, signal)
   }
   if (tool === 'read_page' || tool === 'design_bot') {
-    if (health.ok && health.data.version < MIN_PAGE_VERSION) return say.refused('The Mini Bot running now is older and cannot do that. The person can run /mini-bot stop, then /mini-bot start.')
+    if (health.ok && health.data.version < MIN_PAGE_VERSION) return say.refused(TOO_OLD)
     return tool === 'read_page' ? servePage($, link, args, signal) : serveDesign($, link, args, signal)
   }
   if (tool === 'design_move' || tool === 'design_addon') {
-    if (health.ok && health.data.version < MIN_ALIVE_VERSION) return say.refused('The Mini Bot running now is older and cannot do that. The person can run /mini-bot stop, then /mini-bot start.')
+    if (health.ok && health.data.version < MIN_ALIVE_VERSION) return say.refused(TOO_OLD)
     return serveTeach($, link, tool, args, signal)
   }
   if (tool === 'computer_stop') {

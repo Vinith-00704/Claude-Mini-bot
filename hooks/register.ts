@@ -5,7 +5,7 @@
 // lifecycle (the companion), bridge (prompts and activity), visibility,
 // permissions, and the menus. On an Android phone (lib/platform) the tools are the phone's (lib/phone) and
 // nothing starts or stops the companion from here: the Mini app does that. On a PC with Mini Hub installed, the
-// hub's four tools (lib/hub) come after the others.
+// hub's four tools (lib/hub) come after the others; on a PC, Mini's own session also has the helpers' seven (lib/helpers).
 
 import type { Register } from 'claude-code'
 
@@ -15,6 +15,7 @@ import { connect } from './lib/client'
 import { controlTool, endControl, MAIN_ONLY, serveControl, TOOLS } from './lib/computer'
 import { loadConfig } from './lib/config'
 import { denyWithStatus } from './lib/outcome'
+import { HELPER_TOOLS, helperTool, serveHelper } from './lib/helpers'
 import { HUB_TOOLS, hubInstalled, hubTool, serveHub } from './lib/hub'
 import { runCommand } from './lib/commands'
 import { startRuntime, stopRuntime, syncConfig } from './lib/lifecycle'
@@ -99,6 +100,15 @@ export const register: Register = on => {
         } catch {}
       }
     }
+    // The helpers' tools (to-do list, today's calendar, focus, undo): the PC's, and only in Mini's own session. Each call is
+    // refused outside it too (serveHelper), as the guard.
+    if ((await platformOf($)) === 'pc' && (await isMainSession($))) {
+      for (const tool of HELPER_TOOLS) {
+        try {
+          await $.tool.register({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema as Record<string, unknown> })
+        } catch {}
+      }
+    }
     void resume($)
     $.clock.every(TICK_MS, () => tick($))
 
@@ -139,6 +149,12 @@ export const register: Register = on => {
       if (hub) {
         if ((await platformOf($)) !== 'pc') return denyWithStatus(PHONE_DENY)
         return await serveHub($, hub, e as unknown as Record<string, unknown>, next.signal)
+      }
+      // So are the helpers' tools: the to-do list, today's calendar, focus and undo live with the companion on the PC.
+      const helper = helperTool(String(e.tool))
+      if (helper) {
+        if ((await platformOf($)) !== 'pc') return denyWithStatus(PHONE_DENY)
+        return await serveHelper($, helper, e as unknown as Record<string, unknown>, next.signal)
       }
       if ((await platformOf($)) === 'android') {
         // The phone's own tools go to the Mini app; the PC's tools that have no use here are not served.
