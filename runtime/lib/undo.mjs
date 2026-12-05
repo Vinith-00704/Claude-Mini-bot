@@ -188,6 +188,13 @@ export const calendarLinkRemovedEntry = () => ({ label: 'Removed the calendar li
 /** What undo says about a removed calendar link. */
 export const PASTE_AGAIN = "I can't bring the calendar link back. Paste it again."
 
+/**
+ * The notes for focus mode. Starting it is taken back by stopping it (or, when it was started over, by putting back the time it had);
+ * stopping it is taken back by starting it again for the time that was left, only while that time is still ahead. They hold only times.
+ */
+export const focusStartedEntry = before => ({ label: 'Started focus mode', kind: 'focus', inverse: before ? { start: { until: before.until } } : { stop: true } })
+export const focusStoppedEntry = until => ({ label: 'Ended focus mode', kind: 'focus', inverse: { start: { until } } })
+
 /** A note that something happened which undo will not take back. It holds nothing. */
 export const cannotUndoEntry = () => ({ label: 'A change to permissions or controls', kind: 'blocked', inverse: null })
 

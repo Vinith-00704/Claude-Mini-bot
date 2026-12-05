@@ -24,15 +24,18 @@ export class Cards {
    * Puts a question up. `options` are `{ id, label, primary? }`, two or three of them. `waitMs` is how long before it
    * answers itself with 'timeout' (none: it waits for ever). `preview` is something the bot shows with the question
    * (a designed bot, for the person to look at before they say yes). Resolves the id of the choice.
+   * `low` is for the runtime's own information cards (a meeting's heads-up, the morning briefing) and is never read from a request: such a
+   * card is shown only while no other card waits, and a question that arrives while it is up takes its place at once. It keeps its
+   * place in the line, its own time-out and its answers; it is only never put in front of a question.
    */
-  ask({ kind, text, options, waitMs, preview }) {
+  ask({ kind, text, options, waitMs, preview, low }) {
     const clean = typeof text === 'string' ? text.slice(0, MAX_TEXT) : ''
     if (clean.trim() === '') throw fail(400, 'a question has text')
     if (!Array.isArray(options) || options.length < 2 || options.length > 3) throw fail(400, 'a question has two or three answers')
     const list = options.map(o => ({ id: String(o.id).slice(0, 40), label: String(o.label).slice(0, 60), primary: o.primary === true }))
     return new Promise(resolve => {
       const id = `c${(this.#seq += 1).toString(36)}${Math.random().toString(36).slice(2, 8)}`
-      const card = { id, kind: typeof kind === 'string' ? kind.slice(0, 20) : 'question', text: clean, options: list, preview: preview ?? null, resolve, timer: null }
+      const card = { id, kind: typeof kind === 'string' ? kind.slice(0, 20) : 'question', text: clean, options: list, preview: preview ?? null, low: low === true, resolve, timer: null }
       if (waitMs) {
         card.timer = this.#timers.set(() => this.#settle(id, 'timeout'), waitMs)
         card.timer?.unref?.()
@@ -103,9 +106,9 @@ export class Cards {
     for (const card of [...this.#queue]) this.#settle(card.id, 'stopped')
   }
 
-  /** The question to show now, if any. */
+  /** The question to show now, if any: the first one that is not an information card, else the first of those. Oldest first among equals. */
   current() {
-    const card = this.#queue[0]
+    const card = this.#queue.find(c => !c.low) ?? this.#queue[0]
     return card ? { id: card.id, kind: card.kind, text: card.text, options: card.options, ...(card.preview ? { preview: card.preview } : {}) } : null
   }
 }

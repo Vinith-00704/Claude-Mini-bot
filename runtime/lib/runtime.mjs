@@ -13,10 +13,12 @@ import { ADDONS, CLIPS, HABITS } from '../../shared/wardrobe.mjs'
 import { Activity, Voice } from './activity.mjs'
 import { check, newToken, sameToken } from './auth.mjs'
 import { createAutostart } from './autostart.mjs'
+import { Briefing } from './briefing.mjs'
 import { Calendar } from './calendar.mjs'
 import { Cards } from './cards.mjs'
 import { Commands } from './commands.mjs'
 import { Computer } from './computer.mjs'
+import { Focus, FOCUS_OFF, FOCUS_OVER } from './focus.mjs'
 import { Keeper } from './keeper.mjs'
 import { Permissions } from './permissions.mjs'
 import { platformFor } from './platform.mjs'
@@ -153,8 +155,8 @@ const openHubShell = exe => {
 // On the phone, what only the PC has: the mouse and keyboard, the screen, the page in front, the companion's own
 // permission questions, starting with the PC, what the Windows overlay is asked to do, and Mini Hub's notice.
 const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/']
-// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's, and so are the to-do list and the calendar.
-const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove', 'GET /v1/calendar', 'POST /v1/calendar/link', 'POST /v1/calendar/link/remove'])
+// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's, and so are the to-do list, the calendar and focus mode.
+const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove', 'GET /v1/calendar', 'POST /v1/calendar/link', 'POST /v1/calendar/link/remove', 'POST /v1/focus/start', 'POST /v1/focus/stop'])
 const isPcOnly = (method, path) => PC_ONLY_ROUTES.has(`${method} ${path}`) || PC_ONLY_PREFIXES.some(prefix => path.startsWith(prefix))
 const NONCE = /^[0-9a-f]{32,128}$/
 
@@ -236,6 +238,15 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   // The to-do list, kept on this PC; each change is noted for undo.
   const todos = new Todos({ file: join(dataDir, 'todos.json'), now, note: noteForUndo })
   let announcement = null
+  // Focus mode: holds back a short list of things (see focus.mjs) and says how many when it ends. Never kept across a restart.
+  const focus = new Focus({
+    now,
+    minutes: () => config.voice.focusMinutes,
+    note: noteForUndo,
+    onEnd: released => releaseFocus(released),
+  })
+  // The morning briefing: built here from a template, once a day. It waits while the bot is not on the screen and while focus is on.
+  const briefing = new Briefing({ now, config: () => config, todos, calendar, file: join(dataDir, 'briefing.json'), ready: () => overlay.isAttached && !focus.holds('briefing') })
   let routineTimer = null
   let offered = false
   let pcStart = false
@@ -367,6 +378,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const fireRoutines = () => {
     for (const routine of routines.due()) {
       if (routine.kind === 'say') {
+        if (focus.hold('say')) continue
         announcement = { id: routine.id + '-' + now(), text: routine.text, at: now() }
         continue
       }
@@ -381,7 +393,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     }
     // A to-do whose time has come is said once, in the same slot as a reminder (when both come at once, the later one shows).
     const dueTodos = todos.dueSoon(now())
-    if (dueTodos.length > 0) {
+    if (dueTodos.length > 0 && !focus.hold('todo', { count: dueTodos.length })) {
       announcement = { id: `todo-${dueTodos[0].id}-${now()}`, text: `${dueTodos.length === 1 ? 'Time for your to-do' : 'Time for your to-dos'}: ${dueTodos.map(t => t.text).join('; ')}`, at: now() }
     }
     if (announcement && now() - announcement.at > ANNOUNCE_KEEP_MS) announcement = null
@@ -402,6 +414,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     try {
       void cards.ask({
         kind: 'heads-up',
+        // The runtime's own information card: it never stands in front of a question (see cards.mjs). Not a thing a request can say.
+        low: true,
         text: `${event.title} starts in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`,
         options,
         waitMs: HEADS_UP_WAIT_MS,
@@ -414,7 +428,29 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const fireCalendar = () => {
     if (platform.phone || isStopping) return
     calendar.tick()
-    for (const event of calendar.due(config.voice.headsUpMinutes)) askHeadsUp(event)
+    for (const event of calendar.due(config.voice.headsUpMinutes)) {
+      if (!focus.hold('heads-up', { event })) askHeadsUp(event)
+    }
+  }
+
+  /**
+   * Focus ended (its time ran out, or Stop): one line says how many things were held (none: nothing is said), and a heads-up whose
+   * meeting is still ahead is shown now. A heads-up for a meeting that has begun is dropped; nothing else is replayed.
+   */
+  const releaseFocus = ({ count, events }) => {
+    if (count > 0) announcement = { id: `focus-end-${now()}`, text: count === 1 ? '1 thing was held' : `${count} things were held`, at: now() }
+    for (const event of events) if (event.start > now()) askHeadsUp(event)
+  }
+
+  // On the same tick: the morning briefing, when it is due (see briefing.mjs). It reads the calendar and the to-dos, and nothing is sent anywhere.
+  const fireBriefing = () => {
+    if (platform.phone || isStopping) return
+    void briefing
+      .due()
+      .then(card => {
+        if (card) void cards.ask({ ...card, low: true })
+      })
+      .catch(() => {})
   }
 
   // ---- "summarize this page" ----
@@ -459,7 +495,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     if (!permissions.snapshot().microphone.active) voice.stop()
   }
 
-  const state = () => ({
+  const buildState = () => ({
     running: true,
     ...(platform.phone ? { platform: 'android' } : {}),
     version: VERSION,
@@ -492,7 +528,11 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     bridge: { connected: prompts.isBridgeAlive, queued: prompts.size },
     paths: { screenshots: screenshotsDir, computerLog: computerLogDir, pages: pagesDir },
     requests: { ...requests },
+    // Only whether focus is on and when it ends (null: until stopped); what it holds is not shown.
+    focus: focus.snapshot(),
   })
+  // A focus whose time has run out ends before anything reads it.
+  const state = () => (focus.tick(), buildState())
 
   const change = op => {
     const before = config
@@ -550,6 +590,15 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
         return {}
       }
       return { refused: "That can't be undone any more." }
+    },
+    // Starting focus is taken back by stopping it; stopping it by starting it again, only while the time it had left is still ahead.
+    focus: inverse => {
+      if (inverse?.stop === true) return focus.end() ? {} : { refused: FOCUS_OFF }
+      const until = inverse?.start?.until
+      if (until !== null && !Number.isFinite(until)) return { refused: "That can't be undone any more." }
+      if (until !== null && until <= now()) return { refused: FOCUS_OVER }
+      focus.restore(until)
+      return {}
     },
     todo: inverse => {
       if (typeof inverse?.remove === 'string') return todos.discard(inverse.remove) ? {} : { refused: 'That to-do is already gone.' }
@@ -741,7 +790,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       })
       return { ticket }
     },
-    // Questions for the person. Anyone with the token may ask; only the overlay can answer.
+    // Questions for the person. Anyone with the token may ask; only the overlay can answer. Only these four fields are read: a `low` in the body is ignored (information cards are the runtime's own).
     'POST /v1/cards/ask': body => ({ ticket: cards.askTicket({ kind: body.kind, text: body.text, options: body.options, waitMs: Number.isFinite(body.waitMs) ? body.waitMs : undefined }) }),
     'GET /v1/cards/ticket': (_body, ctx) => cards.wait(ctx.query.get('id'), Number(ctx.query.get('wait') ?? 0)),
     'POST /v1/cards/answer': (body, ctx) => (fromOverlay(ctx), cards.answer(body), state()),
@@ -816,6 +865,9 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     'POST /v1/todos': body => ({ todo: todos.add({ text: body.text, due: parseDue(body.due, now()) }) }),
     'POST /v1/todos/done': body => ({ todo: todos.done(body.id) }),
     'POST /v1/todos/remove': body => ({ removed: todos.remove(body.id) }),
+    // Focus mode. Starting it for a number of minutes (1 to 240; 0 is until stopped; none is the usual length) and stopping it ask nothing; each is noted for undo.
+    'POST /v1/focus/start': body => (focus.start({ minutes: body.minutes }), state()),
+    'POST /v1/focus/stop': () => (focus.stop(), state()),
     // The calendar: today's events and whether a link is kept (never the link). Setting or removing the link is the person's own
     // act in the bot, so those two answer to the overlay alone; each is noted for undo without the link (see undo.mjs).
     'GET /v1/calendar': async () => {
@@ -945,6 +997,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     await routines.load()
     await todos.load()
     await undo.load()
+    await briefing.load()
     if (!platform.phone) await calendar.linked()
     await rm(join(dataDir, OFF_FLAG), { force: true }).catch(() => {})
     // What the person allowed for good is theirs across a restart; everything else starts with nothing granted.
@@ -961,8 +1014,10 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     void autostart.refresh().catch(() => {})
     void keeper.begin({ delayMs: startedByPc ? PC_START_DELAY_MS : 0 }).catch(() => {})
     routineTimer = setInterval(() => {
+      focus.tick()
       fireRoutines()
       fireCalendar()
+      fireBriefing()
     }, ROUTINE_CHECK_MS)
     routineTimer.unref?.()
     maybeOffer()
@@ -983,11 +1038,12 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     overlay.stop()
     await undo.settled()
     await todos.settled()
+    await briefing.settled()
     await new Promise(resolve => (server ? server.close(resolve) : resolve()))
     server?.closeAllConnections?.()
     await rm(infoFile, { force: true })
     onExit()
   }
 
-  return { start, stop, state, permissions, prompts, activity, computer, keeper, routines, todos, calendar, trust, cards, get token() { return token }, get overlayKey() { return overlayKey } }
+  return { start, stop, state, permissions, prompts, activity, computer, keeper, routines, todos, calendar, focus, briefing, trust, cards, get token() { return token }, get overlayKey() { return overlayKey } }
 }
