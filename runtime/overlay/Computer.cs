@@ -166,6 +166,9 @@ namespace MiniBot
             return result;
         }
 
+        // The bot's windows that hold words or readings of the person's own (the bubble, the strip, the status panel, the pill,
+        // the control frame, the to-do window, the focus badge) are left out of this picture by WDA_EXCLUDEFROMCAPTURE, set as
+        // each is made. A new window of that kind sets it too, and goes in App's two ScreenGrab.Capture lists.
         /// <summary>Copies a part of the screen, menus and other layered windows included (CopyFromScreen cannot ask for those).</summary>
         static void Grab(Bitmap into, Rectangle bounds)
         {

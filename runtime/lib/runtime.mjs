@@ -890,7 +890,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     },
     // Undo: what can be taken back, newest first, and taking back the newest. Neither asks the person: undo only ever
     // gives back something harmless, and what it cannot give back it says so (see undo.mjs).
-    'GET /v1/undo': () => ({ items: undo.list().map(({ id, label }) => ({ id, label })) }),
+    'GET /v1/undo': () => ({ items: undo.list().map(({ id, label, undoable }) => ({ id, label, undoable })) }),
     'POST /v1/undo': async () => {
       const item = undo.pop()
       if (!item) return { ...state(), refused: NOTHING_TO_UNDO }

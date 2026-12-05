@@ -32,7 +32,7 @@ namespace MiniBot
         }
     }
 
-    class App
+    partial class App
     {
         const int FailuresBeforeExit = 6;
 
@@ -377,7 +377,7 @@ namespace MiniBot
             ui = System.Threading.SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             controlFrame = new ControlFrame();
             hands = new ComputerHands();
-            hands.Mark = delegate (Point p) { ui.Post(delegate { controlFrame.Mark(p, false); }, null); };
+            hands.Mark = delegate (Point p) { ui.Post(delegate { FocusBadgeOffFor(900); controlFrame.Mark(p, false); }, null); };
             hands.Pointed = delegate (Point p, string text, int seconds)
             {
                 ui.Post(delegate
@@ -445,6 +445,8 @@ namespace MiniBot
             bool on = status != "off";
             bool controlling = status == "running" || status == "paused";
             string key = Json.Str(Json.Obj(cfg, "computer"), "stopKey", "Ctrl+Alt+Esc");
+            // The focus badge goes before computer control's frame, ring or question shows (AppHelpers.cs).
+            if (on || qid.Length > 0) FocusBadgeOffFor(0);
 
             // A look or a pointer can be asked for with no control going on.
             worker.Active = on || Json.Int(c, "jobs") > 0 || qid.Length > 0;
@@ -502,9 +504,12 @@ namespace MiniBot
                     {
                         var options = Json.Arr(card, "options").OfType<Dictionary<string, object>>().ToArray();
                         int primary = Math.Max(0, Array.FindIndex(options, o => Json.Bool(o, "primary")));
-                        ShowCard(cid, Json.Str(card, "text"), options.Select(o => Json.Str(o, "label")).ToArray(), options.Select(o => Json.Str(o, "id")).ToArray(), primary);
+                        bool info = Helpers.IsInfoCard(card);
+                        string text = info ? InfoCardText(card) : Json.Str(card, "text");
+                        ShowCard(cid, text, options.Select(o => Json.Str(o, "label")).ToArray(), options.Select(o => Json.Str(o, "id")).ToArray(), primary);
+                        if (info) SayInfoCard(card, text);
                         // Someone talking to the bot may not be looking at it.
-                        if (conversation) SayIt("I need your answer on the screen.");
+                        else if (conversation) SayIt("I need your answer on the screen.");
                     }
                 }
                 else if (cardId != null) EndCard();
@@ -646,6 +651,8 @@ namespace MiniBot
             }
             else if (id.StartsWith("c"))
             {
+                // Join on a meeting's heads-up: the browser opens its link now, from this click alone.
+                if (choice == "join") JoinFromCard(id);
                 try { api.Overlay("/v1/cards/answer", new Dictionary<string, object> { { "id", id }, { "choice", choice } }); }
                 catch (ApiException e) { ShowError(e.Message); }
             }
@@ -694,6 +701,7 @@ namespace MiniBot
             var size = Json.Obj(profile, "panel");
             panel.SetPreferences(Json.Int(size, "width", 380), Json.Int(size, "replyHeight", 150), Json.Bool(size, "autoFit"));
             panel.SetStatus(phase, listening, Json.Str(activity, "detail"), Json.Str(activity, "id"));
+            ApplyHelpers(activity);
             ShowReply(activity);
             panel.SetListening(listening);
 
@@ -826,6 +834,7 @@ namespace MiniBot
             if (bot.Visible) bot.Redraw(t, false);
             if (panel.Visible && bot.Visible) panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
             if (preview != null && !preview.IsDisposed && preview.Visible) PlacePreview();
+            PlaceFocusBadge();
             HarvestVoice();
             ShowNotice();
             TickLive();
@@ -1084,7 +1093,8 @@ namespace MiniBot
             List<WindowArea> others;
             try
             {
-                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel });
+                // Every window of the bot is kept out of its pictures: a new window goes in this list and in AttachWindowPicture's.
+                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge });
                 others = ScreenGrab.Windows();
             }
             catch (Exception e)
@@ -1410,6 +1420,10 @@ namespace MiniBot
             var pcStatus = Row("PC status…", delegate { OpenStatusPanel(); });
             pcStatus.AccessibleName = "Open the PC status panel";
             items.Add(pcStatus);
+
+            // Undo, the to-do list and focus mode (AppHelpers.cs).
+            items.Add(Separator());
+            items.AddRange(HelperItems());
 
             items.Add(Separator());
             var bots = new List<MenuSpec>();
@@ -1873,7 +1887,8 @@ namespace MiniBot
         void OnReply(string id, string text, bool isError)
         {
             string mode = Json.Str(Json.Obj(Json.Obj(st, "config"), "live"), "speak", "spoken");
-            bool say = mode == "always" || (mode == "spoken" && id == voicePromptId);
+            // In focus the reply is shown, not said.
+            bool say = (mode == "always" || (mode == "spoken" && id == voicePromptId)) && !FocusQuiet();
             if (say)
             {
                 SayIt(Speaker.ForSpeech(text));
@@ -1967,7 +1982,8 @@ namespace MiniBot
             string label = "";
             try
             {
-                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel }))
+                // Every window of the bot is kept out of the picture: a new window goes in this list and in BeginScreenshot's.
+                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge }))
                 {
                     Native.RECT r;
                     Rectangle area = ScreenGrab.Desktop;
@@ -2277,6 +2293,7 @@ namespace MiniBot
 
         void ShowPoint(Point at, string text, int seconds)
         {
+            FocusBadgeOffFor(0);
             controlFrame.Point(at, text, CurrentPalette().Accent);
             pointUntil = DateTime.UtcNow.AddSeconds(seconds);
             if (!bot.Visible || look.Reduced || bot.IsDragging) return;
@@ -2374,6 +2391,7 @@ namespace MiniBot
             if (preview != null && !preview.IsDisposed && preview.Visible) list.Add(preview.Bounds);
             if (settings != null && !settings.IsDisposed && settings.Visible) list.Add(settings.Bounds);
             if (teach != null && !teach.IsDisposed && teach.Visible) list.Add(teach.Bounds);
+            if (todoWindow != null && !todoWindow.IsDisposed && todoWindow.Visible) list.Add(todoWindow.Bounds);
             if (menu != null && !menu.IsDisposed && menu.Visible) list.Add(menu.Bounds);
             if (strip != null && !strip.IsDisposed && strip.Visible) list.Add(strip.Bounds);
             if (StatusPanelOpen && statusPanel.Visible) list.Add(statusPanel.Bounds);
@@ -2401,7 +2419,8 @@ namespace MiniBot
                 case "working": trigger = "working"; return Tier.Claude;
                 case "completed": trigger = "done"; return Tier.Claude;
             }
-            return Tier.Idle;
+            // Focus: no idle habits, no roaming and no reactions to the PC until it ends.
+            return FocusQuiet() ? Tier.Blocked : Tier.Idle;
         }
 
         /// <summary>The built-in moves not switched off, then the bot's own, read again when the settings change.</summary>
@@ -2660,7 +2679,10 @@ namespace MiniBot
         {
             if (triggers == null) return;
             var r = sensors != null ? sensors.Last : null;
-            foreach (var f in triggers.Check(r, now))
+            var fired = triggers.Check(r, now);
+            // In focus what fires is let go, not kept for later.
+            if (FocusQuiet()) return;
+            foreach (var f in fired)
                 held[f.Key] = new HeldReaction { Number = f.Value, At = now };
         }
 
@@ -2671,7 +2693,7 @@ namespace MiniBot
         void OfferHeld(DateTime now, PlayContext c)
         {
             if (held.Count == 0) return;
-            if (triggers == null) { held.Clear(); return; }
+            if (triggers == null || FocusQuiet()) { held.Clear(); return; }
             foreach (var key in held.Keys.ToList())
                 if ((now - held[key].At).TotalMinutes > 10) held.Remove(key);
             bool minuteUp = lastReactionAt == DateTime.MinValue || (now - lastReactionAt).TotalSeconds >= 60;
@@ -2719,6 +2741,7 @@ namespace MiniBot
             if (preview != null && !preview.IsDisposed) preview.Dispose();
             if (teach != null && !teach.IsDisposed) teach.Dispose();
             if (bubble != null && !bubble.IsDisposed) bubble.Dispose();
+            CleanupHelpers();
             sensorTimer.Stop();
             sensorTimer.Dispose();
             if (sensors != null) sensors.Dispose();

@@ -75,9 +75,9 @@ export class Undo {
     this.#save()
   }
 
-  /** Newest first. */
+  /** Newest first. `undoable` is false for a note of something undo will not take back (it has no inverse). */
   list() {
-    return [...this.#items].reverse().map(({ id, label, at }) => ({ id, label, at }))
+    return [...this.#items].reverse().map(({ id, label, at, inverse }) => ({ id, label, at, undoable: inverse !== null }))
   }
 
   /** Takes the newest out of the journal and hands it over, or null when there is none. */

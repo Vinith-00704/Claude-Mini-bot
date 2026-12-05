@@ -93,7 +93,8 @@ namespace MiniBot
         string promptShown = "";
         string replyShown = "";
         bool replyIsError;
-        bool wasGrowing;           // the reply shown was still being written when it was last set
+        string replyBy = "", replyOutcome = "";   // the tags above the reply (see SetReplyTags)
+        bool wasGrowing;          // the reply shown was still being written when it was last set
         Bitmap icon;
         string iconKey = "";
         Rectangle inputRect;
@@ -572,11 +573,48 @@ namespace MiniBot
                 response.SelectionColor = pal.Muted;
                 response.AppendText(asked);
             }
+            // Who answered and how Mini's last tool went, on a line of their own above the reply, only when the state says.
+            string tags = "";
+            if (replyBy.Length > 0)
+            {
+                response.SelectionStart = response.TextLength;
+                response.SelectionColor = pal.Ink3;
+                response.AppendText(replyBy);
+                tags = replyBy;
+            }
+            if (replyOutcome.Length > 0)
+            {
+                string sep = tags.Length > 0 ? "  ·  " : "";
+                response.SelectionStart = response.TextLength;
+                response.SelectionColor = pal.Ink3;
+                response.AppendText(sep);
+                response.SelectionStart = response.TextLength;
+                response.SelectionColor = replyOutcome == "failed" ? pal.Danger : pal.Warning;
+                response.AppendText(replyOutcome);
+                tags += sep + replyOutcome;
+            }
+            if (tags.Length > 0) { response.AppendText("\n"); tags += "\n"; }
             response.SelectionStart = response.TextLength;
             response.SelectionColor = replyIsError ? pal.Danger : pal.Fg;
             response.AppendText(answer);
             response.SelectionStart = 0;
-            renderedText = asked + answer;
+            renderedText = asked + tags + answer;
+        }
+
+        /// <summary>
+        /// The small words beside the reply: who answered ("Gemini" or "Claude", "" for neither) and how Mini's last tool
+        /// went ("failed" or "waiting for you"; "" for none). Drawn only when given.
+        /// </summary>
+        public void SetReplyTags(string by, string outcome)
+        {
+            by = by ?? "";
+            outcome = outcome ?? "";
+            if (by == replyBy && outcome == replyOutcome) return;
+            replyBy = by;
+            replyOutcome = outcome;
+            if (replyShown.Length == 0) return;
+            RenderConversation();
+            if (fitWanted) Relayout();
         }
 
         /// <summary>The height the whole reply needs, for growing the box to fit it.</summary>
