@@ -1,6 +1,6 @@
 // Undo for Mini's own changes: a small journal of the last few, each with the change that takes it back. The journal is kept
-// on disk, so it survives a restart. It never holds a secret: only settings the person can see, the look of the bot, and
-// reminders.
+// on disk, so it survives a restart. It never holds a secret: only settings the person can see, the look of the bot,
+// reminders and to-dos.
 //
 // Undo never loosens a gate. A change to what Mini or Claude is allowed to do (the session's permissions, computer control,
 // the shortcuts, Quick chat, voice ID, anything the person allowed for good) is never given an inverse: it is noted as
@@ -165,6 +165,18 @@ export const fingerprint = profile => {
   const view = { ...rest, moves: [...(rest.moves ?? [])].sort(byId), addons: [...(rest.addons ?? [])].sort(byId), play: { ...rest.play, off: [...(rest.play?.off ?? [])].sort() } }
   return createHash('sha256').update(JSON.stringify(canonical(view))).digest('hex').slice(0, 24)
 }
+
+/**
+ * The notes for the to-do list. Their labels never hold the to-do's words (what undo says back may be passed on to Gemini, and a
+ * to-do's text never goes to Google); the inverse of a removal does, kept on this PC only.
+ */
+export const todoAddedEntry = todo => ({ label: 'Added a to-do', kind: 'todo', inverse: { remove: todo.id } })
+export const todoDoneEntry = todo => ({ label: 'Ticked off a to-do', kind: 'todo', inverse: { reopen: todo.id } })
+export const todoRemovedEntry = raw => ({
+  label: 'Removed a to-do',
+  kind: 'todo',
+  inverse: { add: { id: raw.id, text: raw.text, due: raw.due, doneAt: raw.doneAt, createdAt: raw.createdAt, announced: raw.announced === true } },
+})
 
 /** A note that something happened which undo will not take back. It holds nothing. */
 export const cannotUndoEntry = () => ({ label: 'A change to permissions or controls', kind: 'blocked', inverse: null })

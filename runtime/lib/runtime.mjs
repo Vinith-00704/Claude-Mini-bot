@@ -23,6 +23,7 @@ import { Prompts } from './prompts.mjs'
 import { Routines } from './routines.mjs'
 import { Secrets } from './secrets.mjs'
 import { Session } from './session.mjs'
+import { parseDue, Todos } from './todos.mjs'
 import { Trust } from './trust.mjs'
 import { applyInverse, ASK_AGAIN, cannotUndoEntry, CANNOT_UNDO, entryFor, NOTHING_TO_UNDO, routineAddedEntry, routineRemovedEntry, Undo } from './undo.mjs'
 import { indicatorFor, isVisible } from './visibility.mjs'
@@ -149,8 +150,8 @@ const openHubShell = exe => {
 // On the phone, what only the PC has: the mouse and keyboard, the screen, the page in front, the companion's own
 // permission questions, starting with the PC, what the Windows overlay is asked to do, and Mini Hub's notice.
 const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/']
-// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's.
-const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo'])
+// Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's, and so is the to-do list.
+const PC_ONLY_ROUTES = new Set(['POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove'])
 const isPcOnly = (method, path) => PC_ONLY_ROUTES.has(`${method} ${path}`) || PC_ONLY_PREFIXES.some(prefix => path.startsWith(prefix))
 const NONCE = /^[0-9a-f]{32,128}$/
 
@@ -227,6 +228,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const noteForUndo = entry => {
     if (entry && !platform.phone) undo.record(entry)
   }
+  // The to-do list, kept on this PC; each change is noted for undo.
+  const todos = new Todos({ file: join(dataDir, 'todos.json'), now, note: noteForUndo })
   let announcement = null
   let routineTimer = null
   let offered = false
@@ -371,6 +374,11 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
         announcement = { id: routine.id + '-' + now(), text: `A routine could not run: ${routine.text} (${error.message})`, at: now() }
       }
     }
+    // A to-do whose time has come is said once, in the same slot as a reminder (when both come at once, the later one shows).
+    const dueTodos = todos.dueSoon(now())
+    if (dueTodos.length > 0) {
+      announcement = { id: `todo-${dueTodos[0].id}-${now()}`, text: `${dueTodos.length === 1 ? 'Time for your to-do' : 'Time for your to-dos'}: ${dueTodos.map(t => t.text).join('; ')}`, at: now() }
+    }
     if (announcement && now() - announcement.at > ANNOUNCE_KEEP_MS) announcement = null
   }
 
@@ -434,6 +442,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     card: cards.current(),
     announcement,
     routines: routines.list().length,
+    // Only how many are still to do: what they say stays in the list.
+    todos: { open: todos.openCount() },
     activity: activity.snapshot(),
     voice: voice.snapshot(),
     session: session.snapshot(),
@@ -491,6 +501,15 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       }
       if (inverse?.add && typeof inverse.add === 'object') {
         routines.restore(inverse.add)
+        return {}
+      }
+      return { refused: "That can't be undone any more." }
+    },
+    todo: inverse => {
+      if (typeof inverse?.remove === 'string') return todos.discard(inverse.remove) ? {} : { refused: 'That to-do is already gone.' }
+      if (typeof inverse?.reopen === 'string') return todos.reopen(inverse.reopen) ? {} : { refused: 'That to-do is already gone.' }
+      if (inverse?.add && typeof inverse.add === 'object') {
+        todos.restore(inverse.add)
         return {}
       }
       return { refused: "That can't be undone any more." }
@@ -746,6 +765,11 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       if (raw) noteForUndo(routineRemovedEntry(raw))
       return { removed }
     },
+    // The to-do list. Adding, ticking off and removing are the person's own list and ask nothing; each is noted for undo.
+    'GET /v1/todos': () => ({ todos: todos.list() }),
+    'POST /v1/todos': body => ({ todo: todos.add({ text: body.text, due: parseDue(body.due, now()) }) }),
+    'POST /v1/todos/done': body => ({ todo: todos.done(body.id) }),
+    'POST /v1/todos/remove': body => ({ removed: todos.remove(body.id) }),
     // Undo: what can be taken back, newest first, and taking back the newest. Neither asks the person: undo only ever
     // gives back something harmless, and what it cannot give back it says so (see undo.mjs).
     'GET /v1/undo': () => ({ items: undo.list().map(({ id, label }) => ({ id, label })) }),
@@ -854,6 +878,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     } catch {}
     await trust.load()
     await routines.load()
+    await todos.load()
     await undo.load()
     await rm(join(dataDir, OFF_FLAG), { force: true }).catch(() => {})
     // What the person allowed for good is theirs across a restart; everything else starts with nothing granted.
@@ -888,11 +913,12 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     await keeper.shutdown().catch(() => {})
     overlay.stop()
     await undo.settled()
+    await todos.settled()
     await new Promise(resolve => (server ? server.close(resolve) : resolve()))
     server?.closeAllConnections?.()
     await rm(infoFile, { force: true })
     onExit()
   }
 
-  return { start, stop, state, permissions, prompts, activity, computer, keeper, routines, trust, cards, get token() { return token }, get overlayKey() { return overlayKey } }
+  return { start, stop, state, permissions, prompts, activity, computer, keeper, routines, todos, trust, cards, get token() { return token }, get overlayKey() { return overlayKey } }
 }
