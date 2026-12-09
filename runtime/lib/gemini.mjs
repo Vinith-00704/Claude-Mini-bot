@@ -326,10 +326,11 @@ export const createGemini = ({ secrets, fetch = globalThis.fetch, baseUrl = GEMI
         chatModel = name
         break
       } catch (error) {
-        // A model the free tier does not cover answers 429 (or refuses it), and one that hangs runs out of time: the next one
-        // is tried. Anything else ends the check.
-        if (error.timedOut) slow = true
-        if (error.quota || error.timedOut || error.refusedWith === 403 || error.refusedWith === 404) continue
+        // A model the free tier does not cover answers 429 (or refuses it), one that hangs runs out of time, and one in high
+        // demand answers 503 ("UNAVAILABLE"): the next one is tried. A refusal of the key itself, or a call that never got an
+        // answer from Google at all, ends the check.
+        if (error.timedOut || error.refusedWith >= 500) slow = true
+        if (error.quota || error.timedOut || typeof error.refusedWith === 'number') continue
         return { ok: false, message: error.message }
       }
     }
