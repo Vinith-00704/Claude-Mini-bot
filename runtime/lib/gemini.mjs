@@ -23,8 +23,11 @@ export const REMOVE_FAILED = "I couldn't remove the key. Close anything that may
 const CALL_MS = 20 * 1000
 const MAX_REPLY_BYTES = 4 * 1024 * 1024
 const MAX_PAGES = 5
-// How many chat models Check tries before it gives up (a model the free tier cannot use answers 429).
-const MAX_PROBES = 3
+// How many chat models Check tries before it gives up (a model the free tier cannot use answers 429, and a slow one can hang).
+const MAX_PROBES = 4
+// How long Check waits for one chat model's two-word answer. A model that hangs is passed over, so the whole check (the
+// list and up to MAX_PROBES probes) stays inside the 45 seconds the Voice page waits for it.
+const PROBE_MS = 8 * 1000
 // A live talk's token: it starts one talk within a minute, and the talk can use it for half an hour (session resumption
 // reconnects with the same token). After that the overlay asks for a new one.
 const TOKEN_START_MS = 60 * 1000
@@ -252,10 +255,10 @@ export const createGemini = ({ secrets, fetch = globalThis.fetch, baseUrl = GEMI
    * One call to Google. The answer's JSON, or an error with one of the plain sentences above: never the address, the key,
    * or what Google said.
    */
-  const call = async (method, path, body, signal) => {
+  const call = async (method, path, body, signal, waitMs = CALL_MS) => {
     if (base === null) throw fail(502, NOT_ANSWERING)
     const secret = await key()
-    const timeout = AbortSignal.timeout(CALL_MS)
+    const timeout = AbortSignal.timeout(waitMs)
     let response
     let text
     try {
@@ -267,8 +270,9 @@ export const createGemini = ({ secrets, fetch = globalThis.fetch, baseUrl = GEMI
         redirect: 'error',
       })
       text = await response.text()
-    } catch {
-      throw fail(502, NOT_ANSWERING)
+    } catch (error) {
+      // A call that ran out of time is told apart from one that failed, so Check can pass over a model that hangs.
+      throw Object.assign(fail(502, NOT_ANSWERING), { timedOut: error?.name === 'TimeoutError' })
     }
     let parsed = null
     try {
@@ -315,21 +319,24 @@ export const createGemini = ({ secrets, fetch = globalThis.fetch, baseUrl = GEMI
       return { ok: false, message: error.status ? error.message : NOT_ANSWERING }
     }
     let chatModel = null
+    let slow = false
     for (const name of chatCandidates(found).slice(0, MAX_PROBES)) {
       try {
-        await call('POST', `/models/${name}:generateContent`, { contents: [{ role: 'user', parts: [{ text: 'Say OK.' }] }], generationConfig: { maxOutputTokens: 16 } })
+        await call('POST', `/models/${name}:generateContent`, { contents: [{ role: 'user', parts: [{ text: 'Say OK.' }] }], generationConfig: { maxOutputTokens: 16 } }, undefined, PROBE_MS)
         chatModel = name
         break
       } catch (error) {
-        // A model the free tier does not cover answers 429 (or refuses it): the next one is tried. Anything else ends the check.
-        if (error.quota || error.refusedWith === 403 || error.refusedWith === 404) continue
+        // A model the free tier does not cover answers 429 (or refuses it), and one that hangs runs out of time: the next one
+        // is tried. Anything else ends the check.
+        if (error.timedOut) slow = true
+        if (error.quota || error.timedOut || error.refusedWith === 403 || error.refusedWith === 404) continue
         return { ok: false, message: error.message }
       }
     }
     const liveModel = liveCandidate(found)
     await saveModels({ chatModel, liveModel, checkedAt: now() })
     const lines = []
-    if (!chatModel) lines.push(NO_CHAT)
+    if (!chatModel) lines.push(slow ? NOT_ANSWERING : NO_CHAT)
     if (!liveModel) lines.push(NO_LIVE)
     return {
       ok: chatModel !== null || liveModel !== null,
