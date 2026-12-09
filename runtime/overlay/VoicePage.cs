@@ -65,8 +65,21 @@ namespace MiniBot
             body.AutoScrollPosition = new Point(0, y);
         }
 
-        /// <summary>Sets every control from the state, and lays the cards out.</summary>
-        protected abstract void Present();
+        /// <summary>
+        /// Sets every control from the state, and lays the cards out (Lay). The cards are placed from the top of the page, so the page
+        /// is put back to the top while they are, and then to where the person had scrolled it: without this every look at the state
+        /// (several a minute) threw a scrolled page back to the top.
+        /// </summary>
+        protected void Present()
+        {
+            int keep = Math.Max(0, -body.AutoScrollPosition.Y);
+            if (keep > 0) body.AutoScrollPosition = Point.Empty;
+            Lay();
+            if (keep > 0) body.AutoScrollPosition = new Point(0, keep);
+        }
+
+        /// <summary>Sets every control from the state and places the cards from the top of the page.</summary>
+        protected abstract void Lay();
 
         /// <summary>Called on every look at the state, shown or not (for what has to be watched whatever tab is open).</summary>
         protected virtual void Watch() { }
@@ -446,7 +459,7 @@ namespace MiniBot
             return line.Trim();
         }
 
-        protected override void Present()
+        protected override void Lay()
         {
             bool ready = Ready;
             var cfg = Json.Obj(state, "config");

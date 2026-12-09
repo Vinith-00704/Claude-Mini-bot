@@ -233,7 +233,7 @@ namespace MiniBot
 
         // ---- showing the state ----
 
-        protected override void Present()
+        protected override void Lay()
         {
             bool ready = Ready;
             var voice = VoiceSettings();
