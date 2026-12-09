@@ -458,6 +458,17 @@ namespace MiniBot
 
         // ---- the tabs ----
 
+        /// <summary>
+        /// The mouse wheel goes to the control that has the keyboard, and on Voice and Helpers that is usually a tab or a button
+        /// outside the page, so the wheel does nothing. It is passed to the page that is showing.
+        /// </summary>
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            ScrollPage page = voicePage.Visible ? (ScrollPage)voicePage : helpersPage.Visible ? (ScrollPage)helpersPage : null;
+            if (page != null) page.WheelBy(e.Delta);
+        }
+
         /// <summary>Shows one tab: "dress", "moves", "bot" or "panel". A tab that is not there yet shows Dress up.</summary>
         public void ShowTab(string which)
         {

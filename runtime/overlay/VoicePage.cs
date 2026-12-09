@@ -50,6 +50,21 @@ namespace MiniBot
         /// </summary>
         protected Api Patient { get { if (patient == null) patient = api.Patient(20); return patient; } }
 
+        /// <summary>
+        /// Scrolls the page by a turn of the mouse wheel (`delta` is the wheel's, 120 for one notch, positive up). The window asks for
+        /// this because the wheel goes to the control that has the keyboard, which is not inside the page unless the person has
+        /// clicked something in it.
+        /// </summary>
+        public void WheelBy(int delta)
+        {
+            if (!body.VerticalScroll.Visible) return;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            if (lines <= 0) lines = 3;
+            int step = delta * lines * Ui.Px(18) / 120;
+            int y = Math.Max(0, -body.AutoScrollPosition.Y - step);
+            body.AutoScrollPosition = new Point(0, y);
+        }
+
         /// <summary>Sets every control from the state, and lays the cards out.</summary>
         protected abstract void Present();
 
