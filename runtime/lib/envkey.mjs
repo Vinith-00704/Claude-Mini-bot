@@ -18,8 +18,8 @@ const COMMENTS = [
   '# Never share this file or paste the key anywhere else. Get a key at https://aistudio.google.com/apikey',
 ]
 const TEMPLATE = [...COMMENTS, `${NAME}=`].join(EOL) + EOL
-// A Gemini key: letters, digits, "-" and "_" only (so no spaces and no control characters).
-const KEY_SHAPE = /^[A-Za-z0-9_-]{20,200}$/
+// A Gemini key: letters, digits, "-", "_" and "." only (so no spaces and no control characters). Google's newer keys have a dot.
+const KEY_SHAPE = /^[A-Za-z0-9._-]{20,200}$/
 // A file this big is not a file with a key in it.
 const MAX_BYTES = 1024 * 1024
 // A read, or a store, that fails is tried again on the next ticks; after this many tries in a row it is given up and said.
