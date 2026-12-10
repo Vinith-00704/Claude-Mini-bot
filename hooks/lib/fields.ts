@@ -421,7 +421,7 @@ export const FIELDS: Field[] = [
   // until the person has said yes to music). The Spotify client id is the person's own public id, letters and digits only; "none" clears it.
   at('music.show', ownerSwitchesOn('music.show', 'Show what is playing', boolField('music-show', 'music', 'Show what is playing', c => c.music.show, { scope: 'global', patch: show => ({ music: { show } }) }))),
   at('music.control', ownerSwitchesOn('music.control', 'Let Mini control the music', boolField('music-control', 'music', 'Let Mini control the music', c => c.music.control, { scope: 'global', patch: control => ({ music: { control } }) }))),
-  at('music.cardHold', choiceField('card-hold', 'music', 'Hold the card', CARD_HOLDS, c => c.music.cardHold, { scope: 'global', patch: cardHold => ({ music: { cardHold } }) })),
+  at('music.cardHold', choiceField('card-hold', 'music', 'Show the track card', CARD_HOLDS, c => c.music.cardHold, { scope: 'global', patch: cardHold => ({ music: { cardHold } }) })),
   {
     id: 'spotify-client-id',
     path: 'music.spotifyClientId',

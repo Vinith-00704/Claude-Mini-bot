@@ -22,7 +22,7 @@ namespace MiniBot
     public class MusicPage : ScrollPage
     {
         const string ShowHelp = "Mini reads what is playing on this PC and the bot holds it up on a small card above its head: the picture, the title and the artist. All of it stays on this PC.";
-        const string HoldHelp = "How long the bot keeps the card up.";
+        const string HoldHelp = "The card appears for about three seconds. Mini then sings along while the music plays.";
         const string ControlHelp = "Lets the buttons on the card, and Mini when you ask, pause, play and skip songs on this PC.";
         const string AskHint = "The first time you switch one of these on, Mini asks for your yes on a card by the bot. One yes covers both.";
         // The address is the one the runtime's loopback server answers on (SPOTIFY_REDIRECT_URI in spotify.mjs): it must be copied exactly.
@@ -75,12 +75,12 @@ namespace MiniBot
             nowLine.AutoEllipsis = true;
             showMessage = MakeText(showCard, "muted", false);
             showSwitch.Changed += delegate { OnSwitch("show", showSwitch.On); };
-            // Hold the card: not the owner's gate (it only changes how the card is shown), so it goes the ordinary way.
+            // The card timing is the same for both choices. The second also presents a paused track.
             holdLabel = MakeText(showCard, "label", true);
-            holdLabel.Text = "Hold the card";
+            holdLabel.Text = "Show the track card";
             hold.Keys = new[] { "change", "always" };
-            hold.Labels = new[] { "When a song starts or changes", "All the time" };
-            hold.AccessibleName = "Hold the card";
+            hold.Labels = new[] { "On start or track change", "Also on pause" };
+            hold.AccessibleName = "Show the track card";
             showCard.Controls.Add(hold);
             holdHelp = MakeText(showCard, "muted", false);
             holdHelp.Text = HoldHelp;

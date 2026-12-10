@@ -158,8 +158,8 @@ export type Voice = {
 /**
  * Music. `show` puts the song playing on this PC in the bot and `control` lets Mini pause, skip and play songs; both behave as off until
  * the person has allowed it (the `music` trust). `spotifyClientId` is the person's own Spotify client id (letters and digits only, 100 at
- * most; empty is none). `cardHold` is how long the card the bot holds up stays: 'change' (about 10 seconds after a song starts or changes) or
- * 'always' (while something is playing). What is playing is never a setting.
+ * most; empty is none). `cardHold` shows the brief track card on start or track change ('change'), or also on pause ('always').
+ * What is playing is never a setting.
  */
 export type Music = { show: boolean; control: boolean; spotifyClientId: string; cardHold: CardHold }
 /** The look the runtime reports with its state, ready to draw. Only Clawd wears add-ons. */

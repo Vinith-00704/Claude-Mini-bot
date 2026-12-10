@@ -33,16 +33,10 @@
 //   nap    eyes closed, the body pressed down a row and up again, slowly
 //   wave   arms up and one-up in turn
 //
-// The music card (AppHelpers.cs) gives the PC's crab a few more things to draw, which no move can ask for and the phone's crab
-// does not draw (the shared parts above are unchanged). They are set only by the card, in the pose it holds:
+// The Windows music feature (AppHelpers.cs) adds two poses to the crab:
 //
-//   card     the right claw holds the card up: the arm drawn long (a 2-wide forearm at cols 21-22 and a 3 x 2 claw above the 3 x 3 upper arm, its
-//            top at CardClawRow, above the head), so the card rests on the claw; a worn hand add-on is not drawn until it is put away
-//   left up  the left arm raised (3 x 3 at col 0, row 5)
-//   mic      a small upright pixel mic: a light 2 x 2 head at cols 8-9, a dark 1 x 3 handle under it, held by a darker-orange forearm
-//            (a shade of the body, cols 3-7, rows 7-8) that reaches from the raised left arm to the handle; the head sits clear of the eyes, a cell from the mouth
-//   mouth    dark, 2 x 1 closed or 2 x 2 open, cols 11-12 from row 8, low and centred between the eyes (the colour of the eyes)
-//   reach    both arms swung back: 2 x 2 at cols 1-2 and 21-22, rows 8-9, and the body pressed down a row (reaching behind its back)
+//   card     both claws extend up to CardClawRow so the card rests on them; the right-hand add-on is hidden while they are occupied
+//   singing  the left claw holds a mic beside the mouth. The face turns and the chin rises or dips as the mouth changes shapes
 
 using System;
 using System.Collections.Generic;
@@ -61,11 +55,10 @@ namespace MiniBot
             public bool Squash;      // the body pressed down a row (napping)
             public bool NoShadow;    // sitting on or hanging from an edge: there is no floor under it
             public int CutRow;       // peeking: rows from this one down are behind the edge (0: none)
-            public bool Card;        // music card: the right claw holds it up (long arm), and a worn hand add-on is left out
-            public bool Reach;       // music card: both arms swung back, the body dipping
-            public bool LeftUp;      // music card: the left arm raised for the mic
-            public bool Mic;         // music card: a mic in that hand
-            public bool HasMouth, MouthOpen;   // music card: the singing mouth, closed or open
+            public bool Card;        // both claws reach up to hold the card
+            public bool Mic;         // the left claw holds a mic
+            public bool HasMouth;
+            public int HeadTurn, Chin, Mouth; // music card: the face moves independently of the body
         }
 
         /// <summary>How many rows the move player lowers the window below the edge for a held pose (see the header).</summary>
@@ -127,14 +120,13 @@ namespace MiniBot
                         p.Arms = (int)(t / 0.25) % 2 == 0 ? "up" : "one-up";
                         break;
                 }
-                // What the music card adds, drawn only while it holds the card (none of this is in a move).
+                // The Windows music poses can hold the card or sing into a mic.
                 p.Card = o.Card;
-                p.Reach = o.Reach;
-                if (o.Reach) p.Squash = true;
-                p.LeftUp = o.LeftUp;
                 p.Mic = o.Mic;
                 p.HasMouth = o.Mouth >= 0;
-                p.MouthOpen = o.Mouth > 0;
+                p.Mouth = o.Mouth;
+                p.HeadTurn = Math.Max(-2, Math.Min(2, o.HeadTurn));
+                p.Chin = Math.Max(-1, Math.Min(1, o.Chin));
                 return p;
             }
 
@@ -260,22 +252,41 @@ namespace MiniBot
 
                 if (eating || !pose.NoShadow) g.FillRectangle(shade, ox + 4 * u, oy + 15 * u, 16 * u, u);
 
-                // Body, then the eyes as dark cells on it.
-                cells(fill, 3, dy, 18, 12 - dy);
+                // At the widest turn, a stepped corner and a narrow shaded side give the face depth.
+                int turn = pose.HeadTurn;
+                bool fullTurn = Math.Abs(turn) == 2;
+                if (fullTurn)
+                {
+                    cells(fill, turn > 0 ? 4 : 3, dy, 17, 3);
+                    cells(fill, 3, 3 + dy, 18, 9 - dy);
+                    using (var side = new SolidBrush(Ui.Darken(body, 0.15f)))
+                    {
+                        cells(side, turn > 0 ? 4 : 19, 1 + dy, 1, 2);
+                        cells(side, turn > 0 ? 3 : 20, 3 + dy, 1, 3);
+                    }
+                }
+                else cells(fill, 3, dy, 18, 12 - dy);
+
+                // The eye toward the turn foreshortens; the eyes and mouth rise and dip together.
+                int faceRow = dy - pose.Chin;
                 int shift = pose.Eyes == "left" ? -1 : pose.Eyes == "right" ? 1 : 0;
+                int leftEye = 6 + turn + (turn != 0 ? 1 : 0);
+                int rightEye = 17 + turn - (turn != 0 ? 1 : 0);
+                bool leftFar = turn == -2;
+                bool rightFar = turn == 2;
                 switch (pose.Eyes)
                 {
                     case "closed":
-                        cells(ink, 5, 4 + dy, 3, 1);
-                        cells(ink, 16, 4 + dy, 3, 1);
+                        cells(ink, leftEye - (leftFar ? 0 : 1), 4 + faceRow, leftFar ? 2 : 3, 1);
+                        cells(ink, rightEye - 1, 4 + faceRow, rightFar ? 2 : 3, 1);
                         break;
                     case "wink":
-                        cells(ink, 6, 3 + dy, 1, 3);
-                        cells(ink, 16, 4 + dy, 3, 1);
+                        cells(ink, leftEye, 3 + faceRow, 1, 3);
+                        cells(ink, rightEye - 1, 4 + faceRow, 3, 1);
                         break;
                     default:
-                        cells(ink, 6 + shift, 3 + dy, 1, 3);
-                        cells(ink, 17 + shift, 3 + dy, 1, 3);
+                        cells(ink, leftEye + shift, (leftFar ? 4 : 3) + faceRow, 1, leftFar ? 2 : 3);
+                        cells(ink, rightEye + shift, (rightFar ? 4 : 3) + faceRow, 1, rightFar ? 2 : 3);
                         break;
                 }
 
@@ -292,44 +303,50 @@ namespace MiniBot
                     else cells(ink, 10, my + 1, 4, 1);
                 }
 
-                // The singing mouth (the music card's): under the eyes, in the middle, drawn on the body before the arms.
-                if (!eating && pose.HasMouth) cells(ink, 11, 8 + dy, 2, pose.MouthOpen ? 2 : 1);
-
-                // Arms. For the music card: both swung back while it reaches behind (shorter, in against the body, lower), the left one
-                // raised for the mic, the right one long, up to the card.
-                int leftArm = pose.Arms == "up" ? 2 : pose.LeftUp ? 5 : 6;
-                int rightArm = pose.Arms == "up" || pose.Arms == "one-up" ? 2 : 6;
-                if (!eating && pose.Reach)
+                if (pose.HasMouth)
                 {
-                    cells(fill, 1, 8 + dy, 2, 2);
-                    cells(fill, 21, 8 + dy, 2, 2);
-                }
-                else
-                {
-                    cells(fill, 0, leftArm + dy, 3, 3);
-                    cells(fill, 21, rightArm + dy, 3, 3);
-                    if (!eating && pose.Card && rightArm == 2)
+                    int mouthCol = 11 + turn, mouthRow = 8 + faceRow;
+                    switch (pose.Mouth)
                     {
-                        // The claw reaches up and the card rests on it: its top stays where it is when the body hops.
-                        int top = CardClawRow(look) + pose.Lift;
-                        cells(fill, 21, top, 3, 2);
-                        if (top + 2 <= 1) cells(fill, 21, top + 2, 2, 1 - (top + 2) + 1);
+                        case 0: cells(ink, mouthCol, mouthRow, 2, 1); break;
+                        case 1: cells(ink, mouthCol + 1, mouthRow, 1, 2); break;
+                        case 2: cells(ink, mouthCol, mouthRow, 2, 2); break;
+                        case 3:
+                            cells(ink, mouthCol, mouthRow, 3, 2);
+                            cells(ink, mouthCol + 1, mouthRow + 2, 2, 1);
+                            break;
                     }
+                }
+
+                // Both claws hold the card at the same height. During the song only the mic claw is raised.
+                int leftArm = pose.Card || pose.Arms == "up" ? 2 : pose.Mic ? 5 : 6;
+                int rightArm = pose.Card || pose.Arms == "up" || pose.Arms == "one-up" ? 2 : 6;
+                cells(fill, 0, leftArm + dy, 3, 3);
+                cells(fill, 21, rightArm + dy, 3, 3);
+                if (pose.Card)
+                {
+                    int top = CardClawRow(look) + pose.Lift;
+                    cells(fill, 0, top, 3, 2);
+                    cells(fill, 21, top, 3, 2);
+                    cells(fill, 1, top + 2, 2, -top);
+                    cells(fill, 21, top + 2, 2, -top);
                 }
 
                 // The mic in the left claw: a light 2 x 2 head by the mouth, a dark 1 x 3 handle under it, and the forearm and claw
                 // that hold it (a shade of the body, so they show over it).
-                if (!eating && pose.Mic && pose.LeftUp && !pose.Reach)
+                if (pose.Mic)
                 {
                     using (var arm = new SolidBrush(Ui.Darken(body, 0.24f)))
                     using (var stick = new SolidBrush(MicStick))
                     using (var mesh = new SolidBrush(MicMesh))
                     using (var shine = new SolidBrush(MicShine))
                     {
-                        cells(arm, 3, 7 + dy, 5, 2);
-                        cells(stick, 8, 8 + dy, 1, 3);
-                        cells(shine, 8, 6 + dy, 2, 2);
-                        cells(mesh, 9, 7 + dy, 1, 1);
+                        int micCol = 8 + turn;
+                        int micRow = 6 + faceRow;
+                        cells(arm, 3, 7 + dy - Math.Max(0, pose.Chin), micCol - 2, 2);
+                        cells(stick, micCol, micRow + 2, 1, 3);
+                        cells(shine, micCol, micRow, 2, 2);
+                        cells(mesh, micCol + 1, micRow + 1, 1, 1);
                     }
                 }
 
@@ -365,6 +382,10 @@ namespace MiniBot
                             case "hand":
                                 // The right hand holds the music card: what it wears is not drawn until the card is put away.
                                 if (!pose.Card) Art(g, a, ox, oy - lift, u, 21 + a.AtX, rightArm + dy + a.AtY);
+                                break;
+                            case "head":
+                            case "eyes":
+                                Art(g, a, ox, oy - lift, u, a.AtX + turn, faceRow + a.AtY);
                                 break;
                             default:
                                 Art(g, a, ox, oy - lift, u, a.AtX, dy + a.AtY);

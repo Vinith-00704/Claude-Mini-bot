@@ -848,7 +848,6 @@ namespace MiniBot
             if (panel.Visible && bot.Visible) panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
             if (preview != null && !preview.IsDisposed && preview.Visible) PlacePreview();
             PlaceFocusBadge();
-            PlaceMusicCard();
             HarvestVoice();
             ShowNotice();
             TickLive();
@@ -2535,18 +2534,21 @@ namespace MiniBot
             c.PanelOpen = panel.Visible || bot.Meal != null;
             c.Dragging = bot.IsDragging;
             c.Locked = isLocked;
-            // The card the crab holds up: it stands where it is and does nothing of its own meanwhile (the listening, working and
-            // question poses above still win, and the card is put away for them in PlaceMusicCard).
-            c.Hold = CardUp();
+            // Let any walk already in progress finish, then stand to present the card or sing.
+            c.Hold = CardUp() || CanSing();
             c.IsClawd = !look.IsCustom && (look.Avatar == "clawd" || look.Avatar == "custom");
-            // The screen and the battery are looked at only while a move could run at all.
-            if (playOn && !look.Reduced && bot.Visible)
+            // Music can animate with Play around off, so check Windows' animation preference for it too.
+            if (!look.Reduced && bot.Visible && (playOn || Json.Bool(Json.Obj(st, "music"), "show")))
             {
                 bool wasOff = animationsOff;
-                if (now >= checkPowerAt) { checkPowerAt = now.AddSeconds(15); animationsOff = !Places.AnimationsOn(); lowBattery = BatteryLow(); }
-                if (now >= checkScreenAt) { checkScreenAt = now.AddSeconds(1); fullScreen = Places.FullScreenInFront(); }
-                // Reactions can show again, or no longer can: the readings for them follow.
-                if (animationsOff != wasOff) ApplyStatus(Json.Obj(st, "config"));
+                if (now >= checkPowerAt)
+                {
+                    checkPowerAt = now.AddSeconds(15);
+                    animationsOff = !Places.AnimationsOn();
+                    if (playOn) lowBattery = BatteryLow();
+                }
+                if (playOn && now >= checkScreenAt) { checkScreenAt = now.AddSeconds(1); fullScreen = Places.FullScreenInFront(); }
+                if (playOn && animationsOff != wasOff) ApplyStatus(Json.Obj(st, "config"));
             }
             c.Reduced = look.Reduced || animationsOff;
             c.FullScreen = fullScreen;
@@ -2557,10 +2559,6 @@ namespace MiniBot
             OfferHeld(now, c);
             player.Tick(now, c, MoveList(profile));
 
-            // Holding the card up is a pose of its own (the moves are blocked meanwhile, so the two never meet).
-            var held = CardPose() ?? player.Pose;
-            look.Override = held;
-            bot.Look.Override = held;
             bot.ShowName = !player.IsAway;
             // The walk beside a pointed spot moves the bot itself, as it always has; so does a hand dragging it.
             bool pointing = pointUntil != DateTime.MinValue || walked || walkStart != DateTime.MinValue;
@@ -2569,6 +2567,10 @@ namespace MiniBot
                 var want = player.Location ?? homeLocation;
                 if (bot.Location != want) bot.Location = want;
             }
+            PlaceMusicCard(now);
+            var pose = MusicPose(now) ?? player.Pose;
+            look.Override = pose;
+            bot.Look.Override = pose;
             if (draw && bot.Visible) bot.Redraw(clock.Elapsed.TotalSeconds, false);
             if (player.Saying != null && bot.Visible) bubble.Say(player.Saying, ArtBounds(), CurrentPalette());
             else bubble.Clear();
