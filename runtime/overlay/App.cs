@@ -848,6 +848,7 @@ namespace MiniBot
             if (panel.Visible && bot.Visible) panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
             if (preview != null && !preview.IsDisposed && preview.Visible) PlacePreview();
             PlaceFocusBadge();
+            PlaceMusicStrip();
             HarvestVoice();
             ShowNotice();
             TickLive();
@@ -1125,7 +1126,7 @@ namespace MiniBot
             try
             {
                 // Every window of the bot is kept out of its pictures: a new window goes in this list and in AttachWindowPicture's.
-                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge, liveRing });
+                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicStrip, liveRing });
                 others = ScreenGrab.Windows();
             }
             catch (Exception e)
@@ -1455,6 +1456,9 @@ namespace MiniBot
             var pcStatus = Row("PC status…", delegate { OpenStatusPanel(); });
             pcStatus.AccessibleName = "Open the PC status panel";
             items.Add(pcStatus);
+            var music = Row("Music…", delegate { OpenCustomize("music"); });
+            music.AccessibleName = "Open the Music page";
+            items.Add(music);
 
             // Undo, the to-do list and focus mode (AppHelpers.cs).
             items.Add(Separator());
@@ -2036,7 +2040,7 @@ namespace MiniBot
             try
             {
                 // Every window of the bot is kept out of the picture: a new window goes in this list and in BeginScreenshot's.
-                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge, liveRing }))
+                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicStrip, liveRing }))
                 {
                     Native.RECT r;
                     Rectangle area = ScreenGrab.Desktop;
@@ -2447,6 +2451,7 @@ namespace MiniBot
             if (todoWindow != null && !todoWindow.IsDisposed && todoWindow.Visible) list.Add(todoWindow.Bounds);
             if (menu != null && !menu.IsDisposed && menu.Visible) list.Add(menu.Bounds);
             if (strip != null && !strip.IsDisposed && strip.Visible) list.Add(strip.Bounds);
+            if (musicStrip != null && !musicStrip.IsDisposed && musicStrip.Visible) list.Add(musicStrip.Bounds);
             if (StatusPanelOpen && statusPanel.Visible) list.Add(statusPanel.Bounds);
             // Where the person is typing. (The pointer, grown by Ui.Px(80), is added by the stage for a new spot.)
             var caret = Places.Caret();

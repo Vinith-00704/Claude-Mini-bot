@@ -35,8 +35,8 @@ namespace MiniBot
         public const string AskForAddon = "add-on";
         public const string AskForMove = "move";
 
-        static readonly string[] TabKeys = { "dress", "moves", "bot", "panel", "voice", "helpers" };
-        static readonly string[] TabNames = { "Dress up", "Moves", "Bot", "Panel", "Voice", "Helpers" };
+        static readonly string[] TabKeys = { "dress", "moves", "bot", "panel", "voice", "helpers", "music" };
+        static readonly string[] TabNames = { "Dress up", "Moves", "Bot", "Panel", "Voice", "Helpers", "Music" };
         static readonly string[] SlotKeys = { "head", "eyes", "neck", "feet", "hand" };
         static readonly string[] SlotNames = { "Head", "Eyes", "Neck", "Feet", "Hand" };
         static readonly string[] KeyNames = { "toggle", "talk", "look", "summarize", "terminal" };
@@ -65,7 +65,7 @@ namespace MiniBot
         readonly LookButton bots = new LookButton("") { Picker = true };
         readonly LookButton btnNew = new LookButton("New");
         readonly LookButton btnDelete = new LookButton("Delete");
-        readonly TabButton[] tabs = new TabButton[6];
+        readonly TabButton[] tabs = new TabButton[7];
 
         // Dress up.
         readonly Panel dressPage = new Panel();
@@ -116,9 +116,10 @@ namespace MiniBot
         readonly LookButton btnResetPanel = new LookButton("Reset to default size");
         readonly Label[] keyValues = new Label[5];
 
-        // Voice and Helpers: pages of their own (VoicePage.cs, HelpersPage.cs), built with the window.
+        // Voice, Helpers and Music: pages of their own (VoicePage.cs, HelpersPage.cs, MusicPage.cs), built with the window.
         readonly VoicePage voicePage;
         readonly HelpersPage helpersPage;
+        readonly MusicPage musicPage;
 
         // At the foot: a line of help or the error, and the buttons of the tab shown.
         readonly Label note = new Label();
@@ -145,6 +146,7 @@ namespace MiniBot
 
             voicePage = new VoicePage(api, stateChanged, PageSays);
             helpersPage = new HelpersPage(api, stateChanged, PageSays);
+            musicPage = new MusicPage(api, stateChanged, PageSays);
 
             int m = Ui.Px(16), w = Ui.Px(840);
             int inner = w - 2 * m;
@@ -161,7 +163,7 @@ namespace MiniBot
 
             // The tabs.
             int tabsY = m + Ui.Px(37) + Ui.Px(14);
-            int[] widths = { Ui.Px(116), Ui.Px(104), Ui.Px(96), Ui.Px(96), Ui.Px(96), Ui.Px(104) };
+            int[] widths = { Ui.Px(116), Ui.Px(104), Ui.Px(96), Ui.Px(96), Ui.Px(96), Ui.Px(104), Ui.Px(96) };
             int tx = m;
             for (int i = 0; i < TabKeys.Length; i++)
             {
@@ -225,7 +227,7 @@ namespace MiniBot
         /// <summary>The height the pages are laid out for; on a screen with less room they scroll.</summary>
         static int NaturalPageHeight { get { return Ui.Px(470); } }
 
-        Panel[] Pages { get { return new Panel[] { dressPage, movesPage, botPage, panelPage, voicePage, helpersPage }; } }
+        Panel[] Pages { get { return new Panel[] { dressPage, movesPage, botPage, panelPage, voicePage, helpersPage, musicPage }; } }
 
         /// <summary>
         /// Sizes the window to the room on the screen: the pages as tall as fits (they scroll when that is less than
@@ -243,7 +245,7 @@ namespace MiniBot
             int bar = scrolls ? SystemInformation.VerticalScrollBarWidth : 0;
             foreach (var page in Pages)
             {
-                // Voice and Helpers scroll inside themselves.
+                // Voice, Helpers and Music scroll inside themselves.
                 if (page is ScrollPage) { page.SetBounds(m, pageY, inner + bar, pageH); continue; }
                 page.AutoScroll = scrolls;
                 page.AutoScrollMinSize = scrolls ? new Size(0, natural) : Size.Empty;
@@ -459,13 +461,13 @@ namespace MiniBot
         // ---- the tabs ----
 
         /// <summary>
-        /// The mouse wheel goes to the control that has the keyboard, and on Voice and Helpers that is usually a tab or a button
+        /// The mouse wheel goes to the control that has the keyboard, and on Voice, Helpers and Music that is usually a tab or a button
         /// outside the page, so the wheel does nothing. It is passed to the page that is showing.
         /// </summary>
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            ScrollPage page = voicePage.Visible ? (ScrollPage)voicePage : helpersPage.Visible ? (ScrollPage)helpersPage : null;
+            ScrollPage page = voicePage.Visible ? (ScrollPage)voicePage : helpersPage.Visible ? (ScrollPage)helpersPage : musicPage.Visible ? (ScrollPage)musicPage : null;
             if (page != null) page.WheelBy(e.Delta);
         }
 
@@ -487,10 +489,11 @@ namespace MiniBot
             panelPage.Visible = tab == "panel";
             voicePage.Visible = tab == "voice";
             helpersPage.Visible = tab == "helpers";
+            musicPage.Visible = tab == "music";
             if (tab != "moves") stage.Stop();
             bool dress = tab == "dress";
-            // Dress up, Moves, Voice and Helpers change things at once: they have Close, not Save and Cancel.
-            bool atOnce = dress || tab == "moves" || tab == "voice" || tab == "helpers";
+            // Dress up, Moves, Voice, Helpers and Music change things at once: they have Close, not Save and Cancel.
+            bool atOnce = dress || tab == "moves" || tab == "voice" || tab == "helpers" || tab == "music";
             btnClose.Visible = atOnce;
             btnDescribe.Visible = dress && isCrab && askClaude != null;
             btnSave.Visible = !atOnce;
@@ -559,6 +562,7 @@ namespace MiniBot
             pal = p;
             voicePage.UsePalette(p);
             helpersPage.UsePalette(p);
+            musicPage.UsePalette(p);
             BackColor = p.Bg;
             ForeColor = p.Fg;
             Theme(this);
@@ -597,7 +601,7 @@ namespace MiniBot
         void ShowNote()
         {
             bool isError = error.Length > 0;
-            note.Text = isError ? error : tab == "dress" && isCrab ? DressHint : tab == "moves" || tab == "voice" || tab == "helpers" ? MovesHint : "";
+            note.Text = isError ? error : tab == "dress" && isCrab ? DressHint : tab == "moves" || tab == "voice" || tab == "helpers" || tab == "music" ? MovesHint : "";
             note.Tag = isError ? "danger" : "muted";
             note.ForeColor = isError ? pal.Danger : pal.Ink2;
         }
@@ -616,6 +620,7 @@ namespace MiniBot
         {
             voicePage.StateSays(st);
             helpersPage.StateSays(st);
+            musicPage.StateSays(st);
         }
 
         /// <summary>Asks for the microphone on the bot's own card (set by the bot; Learn my voice needs it). The owner's click on the card is the only yes.</summary>

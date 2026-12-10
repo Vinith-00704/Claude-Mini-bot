@@ -20,6 +20,9 @@ namespace MiniBot
     {
         TodoWindow todoWindow;
         FocusBadge focusBadge;
+        NowPlayingStrip musicStrip;
+        Api musicApi;                                // the interface with a longer wait: a control waits for the player to answer
+        DateTime musicPlayedAt = DateTime.MinValue;  // when something last played, so the line stays a moment after a pause
         Palette helperPalette = Ui.PaletteFor("dark", "claude");
         string joinCardId, joinUrl;   // the heads-up shown now and its link, as it was shown
         string saidCardId;            // the information card last said aloud, so it is said once
@@ -97,10 +100,93 @@ namespace MiniBot
             if (panel.Visible) avoid.Add(panel.Bounds);
             if (bubble != null && !bubble.IsDisposed && bubble.Visible) avoid.Add(bubble.Bounds);
             if (strip != null && !strip.IsDisposed && strip.Visible) avoid.Add(strip.Bounds);
+            if (musicStrip != null && !musicStrip.IsDisposed && musicStrip.Visible) avoid.Add(musicStrip.Bounds);
             if (preview != null && !preview.IsDisposed && preview.Visible) avoid.Add(preview.Bounds);
             if (StatusPanelOpen && statusPanel.Visible) avoid.Add(statusPanel.Bounds);
             if (menu != null && !menu.IsDisposed && menu.Visible) avoid.Add(menu.Bounds);
             focusBadge.Place(Helpers.FocusBadgeText(Json.Obj(st, "focus")), bot.Bounds, avoid.ToArray(), helperPalette);
+        }
+
+        // ---- the now-playing line (Mini Music) ----
+
+        /// <summary>How long the line stays after the music is paused, so that it can be played again from it.</summary>
+        const double MusicPausedStaySeconds = 120;
+
+        /// <summary>
+        /// Every frame: the line for what plays on this PC beside the bot, only while Show what's playing is on and something plays
+        /// (or was playing a moment ago and is paused). Its buttons are there only while Let Mini control music is on. It keeps clear
+        /// of everything that shows access, and is gone while computer control or a pointed spot shows anything.
+        /// </summary>
+        void PlaceMusicStrip()
+        {
+            var music = Json.Obj(st, "music");
+            var shown = Json.Bool(music, "show") && !Json.Bool(music, "failed") ? NowPlayingStrip.Pick(Json.Arr(music, "now"), false) : null;
+            if (shown != null) musicPlayedAt = DateTime.UtcNow;
+            // Paused a moment ago: still there, so the person can play it again from the line.
+            else if (Json.Bool(music, "show") && DateTime.UtcNow < musicPlayedAt.AddSeconds(MusicPausedStaySeconds))
+                shown = NowPlayingStrip.Pick(Json.Arr(music, "now"), true);
+            bool show = shown != null && bot.Visible && !player.IsAway && !ControlShowing();
+            if (!show)
+            {
+                if (musicStrip != null && !musicStrip.IsDisposed) musicStrip.Clear();
+                return;
+            }
+            if (musicStrip == null || musicStrip.IsDisposed)
+            {
+                musicStrip = new NowPlayingStrip();
+                musicStrip.Pressed += OnMusicButton;
+            }
+            var avoid = new List<Rectangle>();
+            if (badge.Visible) avoid.Add(badge.Bounds);
+            if (pill.Visible) avoid.Add(pill.Bounds);
+            if (liveRing != null && !liveRing.IsDisposed && liveRing.Visible) avoid.Add(liveRing.Bounds);
+            if (panel.Visible) avoid.Add(panel.Bounds);
+            if (bubble != null && !bubble.IsDisposed && bubble.Visible) avoid.Add(bubble.Bounds);
+            if (strip != null && !strip.IsDisposed && strip.Visible) avoid.Add(strip.Bounds);
+            if (focusBadge != null && !focusBadge.IsDisposed && focusBadge.Visible) avoid.Add(focusBadge.Bounds);
+            if (preview != null && !preview.IsDisposed && preview.Visible) avoid.Add(preview.Bounds);
+            if (StatusPanelOpen && statusPanel.Visible) avoid.Add(statusPanel.Bounds);
+            if (menu != null && !menu.IsDisposed && menu.Visible) avoid.Add(menu.Bounds);
+            var can = Json.Obj(shown, "can");
+            bool playing = Json.Str(shown, "status") == "playing";
+            var line = new NowPlayingLine
+            {
+                Title = Json.Str(shown, "title"),
+                Artist = Json.Str(shown, "artist"),
+                App = Json.Str(shown, "app"),
+                Playing = playing,
+                Control = Json.Bool(music, "control"),
+                CanPrevious = Json.Bool(can, "previous"),
+                CanNext = Json.Bool(can, "next"),
+                CanToggle = Json.Bool(can, playing ? "pause" : "play")
+            };
+            musicStrip.Place(line, bot.Bounds, avoid.ToArray(), helperPalette);
+        }
+
+        /// <summary>A button on the line: sent to the runtime off the window's thread (the player can take a moment); a refusal is said in plain words.</summary>
+        void OnMusicButton(string action)
+        {
+            var music = Json.Obj(st, "music");
+            if (!Json.Bool(music, "control")) return;
+            var shown = NowPlayingStrip.Pick(Json.Arr(music, "now"), true);
+            string send = action == "toggle" ? (shown != null && Json.Str(shown, "status") == "playing" ? "pause" : "play") : action;
+            if (musicApi == null) musicApi = api.Patient(8);
+            var call = musicApi;
+            var post = ui;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                string text = null;
+                try
+                {
+                    var answer = call.Post("/v1/music/control", new Dictionary<string, object> { { "action", send } });
+                    if (!Json.Bool(answer, "ok")) text = Json.Str(answer, "text");
+                }
+                catch (ApiException e) { text = e.Message; }
+                if (string.IsNullOrEmpty(text)) return;
+                // The window loop may have ended meanwhile: then nothing is handed back.
+                try { post.Post(delegate { Tell(text, true); }, null); }
+                catch (Exception) { }
+            });
         }
 
         // ---- a meeting's heads-up and the morning briefing ----
@@ -272,6 +358,7 @@ namespace MiniBot
         {
             if (todoWindow != null && !todoWindow.IsDisposed) todoWindow.Dispose();
             if (focusBadge != null && !focusBadge.IsDisposed) focusBadge.Dispose();
+            if (musicStrip != null && !musicStrip.IsDisposed) musicStrip.Dispose();
         }
     }
 }
