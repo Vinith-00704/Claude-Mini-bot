@@ -19,6 +19,7 @@ import { Cards } from './cards.mjs'
 import { Commands } from './commands.mjs'
 import { Computer } from './computer.mjs'
 import { Focus, FOCUS_OFF, FOCUS_OVER } from './focus.mjs'
+import { Music, MUSIC_ACTIONS, MUSIC_CONTROL_OFF } from './music.mjs'
 import { createGemini } from './gemini.mjs'
 import { createEnvKey } from './envkey.mjs'
 import { Keeper } from './keeper.mjs'
@@ -177,7 +178,7 @@ const openHubShell = exe => {
 
 // On the phone, what only the PC has: the mouse and keyboard, the screen, the page in front, the companion's own
 // permission questions, starting with the PC, what the Windows overlay is asked to do, and Mini Hub's notice.
-const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/']
+const PC_ONLY_PREFIXES = ['/v1/computer/', '/v1/screen/', '/v1/page/', '/v1/permissions/', '/v1/music/']
 // Moves and add-ons designed from words are shown by the Windows overlay's preview, so they are the PC's too. So is undo, whose journal is the PC's, and so are the to-do list, the calendar and focus mode.
 // Gemini's key and its live talk are the PC's alone too, and so is voice ID.
 const PC_ONLY_ROUTES = new Set(['POST /v1/gemini/key', 'POST /v1/gemini/key/remove', 'POST /v1/gemini/check', 'POST /v1/live/token', 'POST /v1/live/turn', 'POST /v1/live/end', 'POST /v1/trust/ask', 'POST /v1/trust/mic', 'POST /v1/autostart', 'POST /v1/overlay/request', 'POST /v1/notice', 'POST /v1/notice/clear', 'POST /v1/moves/design', 'POST /v1/addons/design', 'GET /v1/undo', 'POST /v1/undo', 'GET /v1/todos', 'POST /v1/todos', 'POST /v1/todos/done', 'POST /v1/todos/remove', 'GET /v1/calendar', 'POST /v1/calendar/link', 'POST /v1/calendar/link/remove', 'POST /v1/focus/start', 'POST /v1/focus/stop', 'GET /v1/voiceid', 'POST /v1/voiceid/print', 'POST /v1/voiceid/enrol', 'POST /v1/voiceid/learn', 'POST /v1/voiceid/reset', 'POST /v1/voiceid/forget'])
@@ -206,7 +207,7 @@ const writeAtomic = async (file, text) => {
   await rename(temp, file)
 }
 
-export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.now, autostart = createAutostart({ dataDir }), keeperOptions = {}, startedByPc = false, platform = platformFor(), overlayKey: givenOverlayKey, phone }) => {
+export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.now, autostart = createAutostart({ dataDir }), keeperOptions = {}, startedByPc = false, platform = platformFor(), overlayKey: givenOverlayKey, phone, musicSpawn }) => {
   const token = newToken()
   // A second secret, handed only to the overlay process and never written to disk: the person's answers in the
   // bot (allow, skip, stop, take over) need it, so nothing that can read runtime.json can answer for them.
@@ -250,8 +251,6 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     const day = line.at.slice(0, 10)
     void appendFile(join(computerLogDir, `${day}.jsonl`), JSON.stringify(line) + '\n').catch(() => {})
   }
-  // The music side (Task 2 of Mini Music builds it); until then nothing follows the music settings.
-  let music = null
   // Built below the configuration it reads, at its first use.
   let computer = null
   const screenshotsDir = resolve(join(dataDir, 'screenshots'))
@@ -304,6 +303,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const infoFile = join(dataDir, 'runtime.json')
   const cacheFile = join(dataDir, 'runtime-state.json')
   let config = normalizeConfig(undefined)
+  // What is playing on this PC and the four controls. Its helper runs only while the settings and the `music` yes say so (`music.sync()`).
+  const music = new Music({ config: () => config, trust, secrets, phone: platform.phone, ...(musicSpawn ? { spawnHelper: musicSpawn } : {}), now })
   computer = new Computer({ now, permissions, activity, config: () => config, isFull: () => trust.get('full'), isOverlayAttached: () => overlay.isAttached, log: logControl })
   keeper = new Keeper({
     dataDir,
@@ -349,7 +350,9 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     }
     if (sameChoices(normalized, config)) return
     const was = config.assistant
+    const wasMusic = config.music
     config = { ...normalized, revision: config.revision + 1 }
+    if (wasMusic.show !== config.music.show || wasMusic.control !== config.music.control) music.sync()
     void persist()
     // The person asked for Mini's own session, or no longer wants it; a new model or mode takes effect at a restart.
     const now_ = config.assistant
@@ -386,6 +389,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       if (choice !== 'yes') return
       noteForUndo(cannotUndoEntry())
       trust.set(kind, true)
+      if (kind === 'music') music.sync()
       if (kind === 'listen') permissions.grant('microphone', { confirmed: true })
       // A session with full access works across every drive, which is set when it starts.
       if (kind === 'full' && config.assistant.session && ['idle', 'completed', 'error'].includes(activity.snapshot().phase)) void keeper.restart()
@@ -414,7 +418,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     if (kind === 'music') {
       // Taking music back switches both settings off at once (nothing is asked for that), then the music side follows the settings.
       if (config.music.show || config.music.control) setConfig({ ...config, music: { ...config.music, show: false, control: false } })
-      music?.sync?.()
+      music.sync()
     }
   }
 
@@ -635,6 +639,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     requests: { ...requests },
     // Only whether focus is on and when it ends (null: until stopped); what it holds is not shown.
     focus: focus.snapshot(),
+    // Only whether music is on, may be controlled or failed, and (while Show is on) what is playing: titles are cleaned and stay on this PC.
+    music: music.snapshot(),
     // Only whether a key is kept and the names of the models Check chose: never the key.
     gemini: gemini.snapshot(),
     // Only whether there is a voiceprint, how many samples it holds and when it last learned: never the samples.
@@ -1053,6 +1059,22 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     // Focus mode. Starting it for a number of minutes (1 to 240; 0 is until stopped; none is the usual length) and stopping it ask nothing; each is noted for undo.
     'POST /v1/focus/start': body => (focus.start({ minutes: body.minutes }), state()),
     'POST /v1/focus/stop': () => (focus.stop(), state()),
+    // Music on this PC. What is playing is read while Show is on; the controls need Let Mini control music and the person's yes.
+    'GET /v1/music/now': () => music.snapshot(),
+    'POST /v1/music/control': async body => {
+      if (!MUSIC_ACTIONS.includes(body.action)) throw fail(400, 'action is play, pause, next or previous')
+      if (body.device !== undefined && body.device !== 'pc' && body.device !== 'phone') throw fail(400, 'device is pc or phone')
+      if (!music.controlAllowed) throw fail(403, MUSIC_CONTROL_OFF)
+      return { text: await music.control(body.action, { device: body.device }) }
+    },
+    'POST /v1/music/play': async body => {
+      if (typeof body.query !== 'string' || body.query.trim() === '') throw fail(400, 'query is what to play')
+      if (body.app !== undefined && typeof body.app !== 'string') throw fail(400, 'app is a name')
+      if (body.device !== undefined && body.device !== 'pc' && body.device !== 'phone') throw fail(400, 'device is pc or phone')
+      if (!music.controlAllowed) throw fail(403, MUSIC_CONTROL_OFF)
+      const played = await music.play({ query: body.query, app: body.app, device: body.device })
+      return { text: played.text }
+    },
     // The calendar: today's events and whether a link is kept (never the link). Setting or removing the link is the person's own
     // act in the bot, so those two answer to the overlay alone; each is noted for undo without the link (see undo.mjs).
     'GET /v1/calendar': async () => {
@@ -1238,6 +1260,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       config = normalizeConfig(cached.config)
     } catch {}
     await trust.load()
+    music.sync()
     await routines.load()
     await todos.load()
     await undo.load()
@@ -1285,6 +1308,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     endLive()
     cards.clear()
     await keeper.shutdown().catch(() => {})
+    music.stop()
     overlay.stop()
     await undo.settled()
     await todos.settled()
@@ -1295,5 +1319,5 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     onExit()
   }
 
-  return { start, stop, state, permissions, prompts, activity, computer, keeper, routines, todos, calendar, focus, briefing, trust, cards, get token() { return token }, get overlayKey() { return overlayKey } }
+  return { start, stop, state, permissions, prompts, activity, computer, keeper, routines, todos, calendar, focus, briefing, trust, cards, music, get token() { return token }, get overlayKey() { return overlayKey } }
 }
