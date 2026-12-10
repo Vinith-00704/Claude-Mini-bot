@@ -37,8 +37,10 @@ const ANSWER_WAIT_MS = 3000
 const SETTLE_WAIT_MS = 1500
 const MAX_SESSIONS = 8
 const MAX_LINE = 256 * 1024
-// The phone: asked every 30 seconds while it answers; a failure is asked again less often (each ask is a row in the hub's log), and a
-// read that wants the owner's yes every time is not repeated for a long while.
+// The phone: asked every 30 seconds while it answers. A refusal or failure at the hub is a row in the hub's log each time, so after one
+// (a switch off, no phone, the phone asking its owner, any failure) the next ask comes only after 5 minutes, or at once when a music
+// setting or the music yes changes (`sync()`). Not finding the hub writes no row, and a phone that answers "needs access" is a quiet
+// read: those are asked again every 30 seconds.
 const PHONE_POLL_MS = 30 * 1000
 // Never shorter than the poll interval.
 const PHONE_FAIL_MS = Math.max(30 * 1000, PHONE_POLL_MS)
@@ -145,6 +147,8 @@ export class Music {
 
   /** Follows the settings: starts the helper when it is wanted and not running, stops it when it is not. Safe to call any time. */
   sync() {
+    // The runtime is ending: a late settings change must not start the helper again.
+    if (this.#isStopping()) return
     this.#closed = false
     // The phone's runtime has no PowerShell: there is nothing to start (and music cannot be allowed there).
     if (this.#phone) return
@@ -203,7 +207,8 @@ export class Music {
       this.#stopPhone()
       return
     }
-    if (this.#phoneTimer === null && !this.#phoneBusy) this.#schedulePhone(0)
+    // A setting or the music yes changed: look at the phone again at once, even out of a long wait after a refusal.
+    if (!this.#phoneBusy) this.#schedulePhone(0)
   }
 
   #stopPhone() {
@@ -274,7 +279,8 @@ export class Music {
     if (!got.ok) {
       const state = got.why === 'hub-down' ? 'hub-down' : got.why === 'unlinked' ? 'unlinked' : 'off'
       this.#setPhone(state, got.text, [])
-      return got.why === 'asking' ? PHONE_ASK_FIRST_MS : PHONE_FAIL_MS
+      // Every answer but "no hub" is a refused or failed row in the hub's log: ask again only after a long while.
+      return got.why === 'hub-down' ? PHONE_FAIL_MS : PHONE_ASK_FIRST_MS
     }
     const answer = readPhone(got.data)
     if (answer === null) {
@@ -368,7 +374,8 @@ export class Music {
         )
       return bad(showTitles ? on(said) : own(player), own('the phone'))
     }
-    if (said === PLAY_BUTTON) return bad(PLAY_BUTTON)
+    // The person reads the phone's sentence; Gemini is told in Mini's own title-free words that a Play button is waiting.
+    if (said === PLAY_BUTTON) return bad(PLAY_BUTTON, 'a Play button is on your phone')
     if (/^Needs notification access/iu.test(said)) return bad(on(said), 'The phone needs notification access for Mini first.')
     if (/^Nothing is playing/iu.test(said)) return bad(on(said), 'Nothing is playing on the phone.')
     return bad(on(said || "The phone didn't do that."), "The phone couldn't do that.")
@@ -526,8 +533,10 @@ export class Music {
   }
 
   /**
-   * The same as `control`, but says whether it worked and gives a `safe` sentence with no song title in it (for a caller that must
-   * not hand titles on, such as Gemini): `{ ok, text, safe }`.
+   * The same as `control`, but says whether it worked: `{ ok, text, safe }`. `safe` is for a caller that must not hand titles on
+   * (Gemini), and is only title-free when `ok` is false (a failure's `safe` holds no song title). On a PC success `safe` is the same
+   * sentence as `text` and MAY hold a song title (while Show is on): it must never be sent to Gemini on success, which is told
+   * only that it was done. A phone success (`#phoneDo`) has a title-free `safe`, but the same rule is kept.
    */
   async controlResult(action, { device, signal } = {}) {
     const no = (text, safe = text) => ({ ok: false, text, safe })

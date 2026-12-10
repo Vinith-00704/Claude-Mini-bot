@@ -108,32 +108,45 @@ export const defaultOpenUrl = url =>
   })
 
 /**
- * The one-shot server for the sign-in answer: 127.0.0.1 only, `/callback` only, closed after the first callback or `timeoutMs`.
- * Resolves `{ port, result, close }`; `result` resolves with the answer's query (URLSearchParams), or null when time ran out or
- * `close()` was called first. It answers the browser with a plain page that holds nothing of what was sent.
+ * The one-shot server for the sign-in answer: 127.0.0.1 only, `/callback` only, closed after the first matching callback or
+ * `timeoutMs`. With `state` given, a callback whose `state` is not that one is answered 404 and ignored (the server keeps waiting,
+ * so a stray hit cannot use up the one answer). Resolves `{ port, result, close }`; `result` resolves with the answer's query
+ * (URLSearchParams), or null when time ran out or `close()` was called first. It answers the browser with a plain page that holds
+ * nothing of what was sent.
  */
-export const defaultLoopbackServer = ({ timeoutMs = CALLBACK_MS, port = SPOTIFY_REDIRECT_PORT } = {}) =>
+export const defaultLoopbackServer = ({ timeoutMs = CALLBACK_MS, port = SPOTIFY_REDIRECT_PORT, state } = {}) =>
   new Promise((resolve, reject) => {
     let finish
     const result = new Promise(done => {
       finish = done
     })
     let timer = null
+    let used = false
     const server = createServer((req, res) => {
       let url = null
       try {
         url = new URL(req.url ?? '/', 'http://127.0.0.1')
       } catch {}
-      // Only the browser's own return, to the address given (a page on the web cannot aim a rebinding name at this).
-      if (req.method !== 'GET' || url === null || url.pathname !== '/callback' || !/^127\.0\.0\.1(:\d+)?$/u.test(String(req.headers.host ?? ''))) {
+      // Only the browser's own return, to the address given (a page on the web cannot aim a rebinding name at this), once, and
+      // only the one to the request made here.
+      if (
+        used ||
+        req.method !== 'GET' ||
+        url === null ||
+        url.pathname !== '/callback' ||
+        !/^127\.0\.0\.1(:\d+)?$/u.test(String(req.headers.host ?? '')) ||
+        (typeof state === 'string' && !same(url.searchParams.get('state') ?? '', state))
+      ) {
         res.writeHead(404, { 'content-type': 'text/plain' })
         res.end('Not found')
         return
       }
+      used = true
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', connection: 'close' })
+      // The connections are cut only after the page has gone out, so the browser gets it.
+      res.once('finish', close)
       res.end(PAGE)
       finish(url.searchParams)
-      close()
     })
     const close = () => {
       clearTimeout(timer)
@@ -353,7 +366,7 @@ export const createSpotify = ({
     const state = b64url(randomBytes(16))
     let server
     try {
-      server = await listen({ timeoutMs: callbackMs })
+      server = await listen({ timeoutMs: callbackMs, state })
     } catch {
       return NO_BROWSER
     }

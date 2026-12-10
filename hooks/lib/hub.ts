@@ -572,8 +572,8 @@ async function serveAct($: Engine, args: Record<string, unknown>, signal: AbortS
   if (!done.ok) return lost(done)
   const json = done.data === undefined ? 'Done.' : JSON.stringify(done.data)
   const shown = json.length > MAX_ACT_CHARS ? `${json.slice(0, MAX_ACT_CHARS)}\n(Cut at 20,000 characters.)` : json
-  // What a mail account gives back is other people's words.
-  return connector === 'mail' ? withUntrusted(shown) : say.done(shown)
+  // What a mail account gives back is other people's words, and so are the titles and artists a phone's music player gives back.
+  return connector === 'mail' || (connector === 'android' && typeof name === 'string' && name.startsWith('media_')) ? withUntrusted(shown) : say.done(shown)
 }
 
 /** hub_log: Mini's own requests to the hub and how each went, newest first. */

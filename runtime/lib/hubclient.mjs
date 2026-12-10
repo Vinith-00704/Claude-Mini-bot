@@ -27,13 +27,16 @@ const MAX_TEXT = 300
 export const HUB_DOWN = "The hub isn't running, so I can't reach the phone."
 const HUB_KEY = "Mini Hub didn't accept Mini's key, so I can't reach the phone."
 const STOPPED = "Mini is stopped in Mini Hub, so I can't use the phone."
+const STOPPED_PHONE = 'Mini is stopped on the phone.'
 const NOT_LINKED = "The phone isn't linked to the hub right now."
 const WHICH_PHONE = "Mini Hub can't tell which phone to use (none is paired, or there are several)."
 const NO_ANSWER_YET = "Mini Hub is still waiting for your answer, so I haven't done it."
 const NOT_SURE = "The phone hasn't answered yet, so I can't say whether it happened."
 const RESTARTED = "Mini Hub restarted while this was going on, so I can't say whether it happened."
 const LOST = "Mini Hub stopped answering while this was going on, so I can't say whether it happened."
-const ASKS_FIRST = "Mini Hub asks you first about music on the phone, so I'm not reading it in the background."
+const ASKS_FIRST = "Mini Hub asks you first about music on the phone, so I'm not reading it in the background. Set Music on the phone to On (not Ask) in Mini Hub > Permissions."
+// The phone itself asks its owner before each read: a background poll does not wait for (or repeat) that question.
+const PHONE_ASKS_FIRST = 'Phone: set Music on the phone to On (not Ask) for the PC to read it.'
 
 /** The switch a hub action is behind, as the hub's Permissions screen names it. */
 const SWITCH = { media_now: 'Music on the phone', media_control: 'Controlling music on the phone', media_play: 'Controlling music on the phone' }
@@ -120,7 +123,9 @@ export const createHubClient = ({ home, fetch: fetcher = globalThis.fetch, now =
     const code = typeof data.code === 'string' ? data.code : ''
     const said = tidy(data.error)
     if (status === 401) return no('hub-down', HUB_KEY)
-    if (status === 423 || code === 'stopped') return no('stopped', STOPPED)
+    if (status === 423) return no('stopped', STOPPED)
+    // A phone's own "stopped" comes back in a finished ticket: it is stopped on the phone, not in Mini Hub.
+    if (code === 'stopped') return from === 'ticket' ? no('stopped', STOPPED_PHONE) : no('stopped', STOPPED)
     if (code === 'not-allowed') {
       if (from === 'ticket' && typeof data.scope !== 'string') {
         // The owner's answer to the hub's question.
@@ -209,6 +214,8 @@ export const createHubClient = ({ home, fetch: fetcher = globalThis.fetch, now =
           done()
           extend(RUNNING_MS)
         }
+        // A background read is not waited for while the phone asks the owner: no one is there to answer it, and each ask would be one more question on the phone.
+        if (d.waitingFor === 'phone' && ask === false) return no('asking', PHONE_ASKS_FIRST)
         // The phone asks the owner itself (up to two minutes): that is waited for too.
         if (d.waitingFor === 'phone' && !phoneAsked) {
           phoneAsked = true

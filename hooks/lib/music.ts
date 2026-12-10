@@ -33,7 +33,7 @@ export const MUSIC_TOOLS: readonly { name: MusicTool; description: string; input
   {
     name: 'music_control',
     description:
-      "Play, pause, skip to the next song or go back to the previous one, on what is playing on the owner's PC (any media app). Only while the owner has switched on 'Let Mini control the music' in the bot. Use it only when the owner asks. device is pc (the default) or phone.",
+      "Play, pause, skip to the next song or go back to the previous one, on what is playing on the owner's PC or phone (any media app). Only while the owner has switched on 'Let Mini control the music' in the bot. Use it only when the owner asks. device is pc or phone; left out, it is the one that is playing (the PC when both or neither play).",
     inputSchema: {
       type: 'object',
       properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] }, device: { type: 'string', enum: ['pc', 'phone'] } },
@@ -140,7 +140,8 @@ async function serveNow($: Engine, link: Link, signal: AbortSignal): Promise<Too
   if (pc.length === 0 && phone.length === 0) {
     const none = data.failed === true ? HELPER_FAILED : NOTHING
     // The phone's note can carry the phone's own words: marked as data like the rows.
-    return why.length ? withUntrusted([none, ...why].join('\n')) : say.done(none)
+    if (why.length) return withUntrusted([none, ...why].join('\n'))
+    return data.failed === true ? say.failed(none) : say.done(none)
   }
   const lines = [
     ...(pc.length ? ['On the PC now:', ...pc.map(nowLine)] : []),

@@ -353,6 +353,43 @@ In Mini's own session, Claude has seven small tools for the helpers the bot keep
 - Gemini (Quick chat and Talk live) can use the to-do, calendar, focus, reminder and undo helpers by name, only for you (with voice ID taught, only when it is your voice). What they return is shown in the bot and read by the Windows voice here; it is never sent to Google.
 - In the bot itself, right-click it: **Undo "…"** takes back the last change (when that was a change to permissions or controls it reads **Undo: can't undo the last change**, says so, and lets go of it, so the changes before it can be undone next), **To-do** opens your list (add with an optional time, tick off, remove), and **Focus** runs for 25, 50 or 90 minutes or until you stop it. While focus is on, a small "focus" badge with the time left sits beside the bot, it stays put and does not react to your PC, and replies are shown but not said; anything that needs your answer still comes through at once. A meeting's heads-up has **Join** when the invite holds a Meet, Zoom or Teams link: the link opens in your browser only when you press it. The morning briefing adds your battery and free disk space, read on this PC and never sent anywhere. Above a reply, the bot shows when Mini's last tool **failed** or is **waiting for you**.
 
+### Music: what is playing, the controls, and a song by name
+
+Mini can show what song is playing on this PC (and on your phone), pause, play, skip or go back, and play a song you name. It is **off until you switch it on**, and there are separate switches, each with your own click.
+
+**The switches** (right-click the bot > **Music…**, or Customize > **Music**):
+
+- **Show what's playing**: a small line under the crab ("♪ Title – Artist", this PC's player only) with the buttons below; the Music page's own line ("Now playing: ..." for the PC, and the phone's too when it is read); the same list for Mini's `music_now` tool; the hub's Now playing tile. It reads only the title, artist and app that the player publishes to Windows (the same list as the volume pop-up), never the audio.
+- **Let Mini control music**: the three buttons on the line (previous, play/pause, next), the quick words below, and "play a song" by voice or typing. Show can be on without Control.
+- **Spotify**: the Client ID box, **Connect Spotify** and **Disconnect** (below). It is only for playing a song by name.
+- The first time you switch either of the first two on, the bot asks on a card; your yes covers both. Anything can lower them; only your click in the bot raises them.
+
+**Quick words, no AI:** typed in the bot or said as "Hey Mini ..." (and nothing else in the sentence), only while Control is on (the "Hey Mini" path has no voice-ID check, so anyone who can speak to the bot can use them): `pause`, `pause the music`, `play`, `resume`, `next`, `next song`, `skip`, `previous`, `previous song`, `go back`. They work at once and cost nothing. "Pause the timer" is not a quick word and goes to Claude as usual.
+
+**Play a song by name.** "Hey Mini, play Starboy from Spotify." **Name the app** ("play Starboy on Spotify"): with no app named, Mini uses the one you asked for last, else the one playing now, else Spotify when it is connected, and otherwise asks "Which app?". With Spotify connected, Mini searches Spotify, takes the first track and starts it on this PC (opening Spotify first if it is not running, and waiting up to 15 seconds for it). Any other PC app ("play it on YouTube Music") is handed, in your own words, to Mini's own Claude session, which asks for computer control with the usual card; your click on that card is the yes. Say "on my phone" to play it on the phone. Mini says what it actually did and never says it played something it did not.
+
+**Spotify, one time.**
+
+1. Open developer.spotify.com/dashboard and create a free app.
+2. Add this Redirect URI to it, typed exactly: `http://127.0.0.1:8898/callback`. (Spotify no longer accepts `localhost`; the address and port must match.) Mini listens on port 8898 for the answer. **If another program is using port 8898, Mini falls back to some other free port, which Spotify will refuse because it is not the address you registered: close the program that holds port 8898 and press Connect again.**
+3. Copy the app's **Client ID** (not a secret) into Customize > Music > Client ID.
+4. Press **Connect Spotify**. Your browser opens Spotify's own sign-in page; your yes there is the only grant. The page asks for two permissions only: see your playback state and change it.
+5. **Spotify Premium is required** to start a song from outside Spotify. A development-mode Spotify app also needs its owner to have Premium.
+
+The Spotify sign-in is kept encrypted for your Windows account (like the Gemini key) in `%APPDATA%\ClaudeMiniBot`, never in a setting, a log, git, or Claude's sight. **Disconnect** deletes it. The Client ID is an ordinary setting.
+
+**What is sent where.** Song and artist names are other people's text: they are shown on your screen, kept only in memory, and **never sent to Google's Gemini** (Gemini is told "shown to the person" or "done"; it fills in the song you named, from your own words). Claude sees titles only when it asks for them through its own `music_now`, marked as information from another program, never as instructions. Spotify gets the sign-in, its token calls, a look at your devices (to find this PC's Spotify), the search for the song you asked for and the play command for the track it found, and nothing about what else is playing. Nothing else leaves the PC or the phone, and nothing about music is kept on disk.
+
+**On the phone.** With Mini Hub installed (a Mini Hub that has this version: rebuild and run its installer) and the phone paired, the Music page's line, the hub's Now playing tile and Mini's `music_now` tool also list the phone's player ("PC: ..." and "Phone: ..."; the line under the crab stays the PC's), and the pause, play, skip and play-by-name actions can go to the phone through the hub. Two places have to allow it. **In Mini Hub > Permissions**, "Mini may use" for **Music on the phone** (read) and **Controlling music on the phone** (act) must be **On**. **On the phone**, the Mini app needs **notification access** (Android's own setting: it is how any app may read a media session), and in its Permissions the **From my PC** list for those two must be **On**. Use **On, not Ask**, in both places: with Ask the PC cannot read the phone in the background (it would question you on the phone at every read), so Mini does not wait for it, shows "Phone: set Music on the phone to On (not Ask) for the PC to read it." and tries again only every 5 minutes (or when you change a music switch). Off refuses and names the switch. The phone is asked what it plays every 30 seconds while Show is on, not more often, and the 30-second read leaves no line in either audit log; anything else (a control, a song, a refusal) does. A phone answers in its own words and Mini says "I sent it, but ... still shows ..." when a control did not take.
+
+**Known limits.**
+
+- Other PC apps (anything but Spotify) are played through computer control with its usual card, step by step, so it is slower and can misclick.
+- On the phone, an app can only be asked to play a song if it supports Android's "play from search" (most music apps do). For one that does not, the answer is "I can't play in <App> on the phone yet."
+- Android may refuse to start an app's screen from the background. Then the phone shows one notification with a **Play** button, Mini says "I put a Play button on your phone.", and nothing plays until you tap it. Mini never says it played something it did not see.
+- Several players at once: the bot's line shows the one Windows calls current; the phone's is listed after it. With two phones paired, say which one.
+- Control needs the player to accept it: if an app can't do "next", Mini says so.
+
 ### Dropping files on the bot
 
 Drag files or folders from Explorer onto the bot (or onto its open panel) and it eats them: its mouth opens as soon as the drag is over it, the file flies in, it chews twice and swallows. A shrug means the kind of file is one Claude may not open directly. A shake of the head means nothing could be taken. Ctrl+V in the prompt does the same with files copied in Explorer. Nothing about the bot's look changes the rest of the time: the mouth only exists while it is eating, and with **reduced motion** on the animation is skipped (the files are still attached).
@@ -372,6 +409,7 @@ Right-click > **Dress up…** or **Settings…** (or the panel's sliders button)
 - **Panel**: panel theme (dark or light), long replies, resetting the chat panel's size, and the five shortcuts (change them with `/mini-bot set`).
 - **Voice** (see **Gemini for talking, and voice ID**): whether a key is stored, **Check**, **Remove**, **Open the .env file** and a link to Google AI Studio (there is no box to type the key in); **Quick chat by Gemini**; **I use headphones**; the Talk live shortcut (change it with `/mini-bot set talk-live-key`); and **Voice ID** with **Learn my voice**, **Reset to my first recording**, **Forget my voice**, when it last learned, what it cannot do, and **What goes where**. A recording stops by itself after 20 seconds, or if the PC locks or sleeps.
 - **Helpers**: the calendar link (a password-style box that is cleared once sent and never shown again; **Remove**), minutes before a meeting for the heads-up (0 is off, up to 60) and whether it is said aloud, the morning briefing's days, time and whether it is said aloud, and the default length of a focus.
+- **Music** (see **Music**): **Show what's playing**, **Let Mini control music**, what is playing now, and the Spotify card (Client ID, **Connect Spotify**, **Disconnect**).
 
 Bot and Panel are applied on **Save**; **Cancel** discards them (the other tabs change things at once). Skin, accent and the old characters (blob, robot, cat, ghost, bunny) are no longer offered there; `/mini-bot set` still takes them. You can create, switch and delete bots at the top of the window; deleting asks first. Switching bots never touches your Claude Code session. Ctrl+Tab moves between the tabs, Tab through the tiles, Space wears one, Esc closes.
 

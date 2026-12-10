@@ -24,7 +24,7 @@ namespace MiniBot
         const string ControlHelp = "Lets the buttons beside the bot, and Mini when you ask, pause, play and skip songs on this PC.";
         const string AskHint = "The first time you switch one of these on, Mini asks for your yes on a card by the bot. One yes covers both.";
         // The address is the one the runtime's loopback server answers on (SPOTIFY_REDIRECT_URI in spotify.mjs): it must be copied exactly.
-        const string SpotifyHelp = "One-time setup: make a free app at developer.spotify.com/dashboard and add this Redirect URI to it: http://127.0.0.1:8898/callback (type it exactly). Paste the app's Client ID here (letters and digits, not a secret), then press Connect. Playing songs needs Spotify Premium.";
+        const string SpotifyHelp = "One-time setup: make a free app at developer.spotify.com/dashboard and add this Redirect URI to it: http://127.0.0.1:8898/callback (type it exactly; if another program holds port 8898, close it first or Spotify will refuse the sign-in). Paste the app's Client ID here (letters and digits, not a secret), then press Connect. Playing songs needs Spotify Premium.";
         const string SpotifyOff = "Spotify is not connected.";
         const string SpotifyOn = "Spotify is connected.";
         const string SpotifyWaiting = "Waiting for you on Spotify's page in your browser. This stops after two minutes.";
@@ -129,14 +129,14 @@ namespace MiniBot
 
         /// <summary>
         /// The line for what plays now, cut to one line when it is drawn: the PC's player, and the phone's too when it is read (each
-        /// marked "PC" or "Phone"). With only the PC, just the PC's line, as before.
+        /// marked "PC" or "Phone"), also when only one of them plays.
         /// </summary>
         static string NowText(Dictionary<string, object> music)
         {
             var pc = NowPlayingStrip.PickFor(Json.Arr(music, "now"), true, "pc");
             var phone = NowPlayingStrip.PickFor(Json.Arr(music, "now"), true, "phone");
             if (pc == null && phone == null) return "Nothing is playing.";
-            if (phone == null) return PlayerText(pc);
+            if (phone == null) return "PC: " + PlayerText(pc);
             if (pc == null) return "Phone: " + PlayerText(phone);
             return "PC: " + PlayerText(pc) + "   Phone: " + PlayerText(phone);
         }
