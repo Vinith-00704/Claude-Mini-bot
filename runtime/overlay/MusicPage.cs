@@ -6,12 +6,14 @@
 // Everything else goes through the same apply route as the rest of Customize. Song titles are text other people wrote: they are
 // shown here and beside the bot on this PC's screen, cut to one line, and go nowhere else.
 //
-// The Spotify card holds the Client ID (an ordinary setting, not a secret). Connect and Disconnect come with the next step and stay
-// off until then.
+// The Spotify card holds the Client ID (an ordinary setting, not a secret). Connect asks the runtime to open Spotify's own sign-in
+// page in the browser and waits (off the window thread, up to two minutes) for the answer; the page only ever hears one sentence
+// back. Disconnect removes the kept sign-in.
 
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace MiniBot
@@ -21,8 +23,12 @@ namespace MiniBot
         const string ShowHelp = "Mini reads what is playing on this PC and shows it in a small line beside the bot. Titles stay on this PC.";
         const string ControlHelp = "Lets the buttons beside the bot, and Mini when you ask, pause, play and skip songs on this PC.";
         const string AskHint = "The first time you switch one of these on, Mini asks for your yes on a card by the bot. One yes covers both.";
-        const string SpotifyHelp = "The Client ID of the app you make at developer.spotify.com. It is only letters and digits, and it is not a secret.";
-        const string NotYet = "Coming in the next step";
+        // The address is the one the runtime's loopback server answers on (SPOTIFY_REDIRECT_URI in spotify.mjs): it must be copied exactly.
+        const string SpotifyHelp = "One-time setup: make a free app at developer.spotify.com/dashboard and add this Redirect URI to it: http://127.0.0.1:8898/callback (type it exactly). Paste the app's Client ID here (letters and digits, not a secret), then press Connect. Playing songs needs Spotify Premium.";
+        const string SpotifyOff = "Spotify is not connected.";
+        const string SpotifyOn = "Spotify is connected.";
+        const string SpotifyWaiting = "Waiting for you on Spotify's page in your browser. This stops after two minutes.";
+        const string NeedId = "Paste your Spotify Client ID first.";
         const string BadId = "The Spotify client id is letters and digits only, 100 at most.";
         const string FailedText = "Mini can't read the media list right now.";
         const int IdMax = 100;
@@ -45,6 +51,12 @@ namespace MiniBot
         DateTime askedAt;
         string messageFor = "", message = "";
         bool messageIsError;
+
+        // Spotify's sign-in under way (the browser page is open), and the last sentence about it.
+        bool connecting;
+        string spotifyText = "";
+        bool spotifyIsError;
+        Api slow;
 
         public MusicPage(Api api, Action<Dictionary<string, object>> stateChanged, Action<string> say) : base(api, stateChanged, say)
         {
@@ -78,7 +90,7 @@ namespace MiniBot
             idHint.Text = SpotifyHelp;
             spotifyCard.Controls.AddRange(new Control[] { btnConnect, btnDisconnect });
             spotifyStatus = MakeText(spotifyCard, "muted", false);
-            spotifyStatus.Text = NotYet;
+            spotifyStatus.Text = SpotifyOff;
             idBox.Box.MaxLength = IdMax;
             idBox.Box.AccessibleName = "Spotify client id";
             idBox.Box.KeyDown += delegate (object s, KeyEventArgs e)
@@ -91,9 +103,8 @@ namespace MiniBot
             btnConnect.Primary = true;
             btnConnect.AccessibleName = "Connect Spotify";
             btnDisconnect.AccessibleName = "Disconnect Spotify";
-            // They come with the next step (the Spotify sign-in); until then they do nothing and say so.
-            btnConnect.Enabled = false;
-            btnDisconnect.Enabled = false;
+            btnConnect.Click += delegate { OnConnect(); };
+            btnDisconnect.Click += delegate { OnDisconnect(); };
         }
 
         // ---- what the state says ----
@@ -214,6 +225,68 @@ namespace MiniBot
             MusicSetting(new Dictionary<string, object> { { "spotifyClientId", text } }, false);
         }
 
+        // ---- Spotify's sign-in ----
+
+        void OnConnect()
+        {
+            if (connecting || !Ready) return;
+            CommitId();
+            if (Json.Str(Settings(), "spotifyClientId").Length == 0)
+            {
+                spotifyText = NeedId;
+                spotifyIsError = true;
+                Present();
+                return;
+            }
+            connecting = true;
+            spotifyText = "";
+            spotifyIsError = false;
+            Present();
+            // The runtime answers when the browser page has been used (or two minutes have gone), so this waits off the window thread.
+            if (slow == null) slow = api.Patient(150);
+            var worker = slow;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Dictionary<string, object> reply = null;
+                string failed = null;
+                try { reply = worker.Overlay("/v1/music/spotify/connect", null); }
+                catch (ApiException e) { failed = e.Message; }
+                Later(delegate { Connected(reply, failed); });
+            });
+        }
+
+        void Connected(Dictionary<string, object> reply, string failed)
+        {
+            connecting = false;
+            if (failed != null)
+            {
+                spotifyText = failed;
+                spotifyIsError = true;
+            }
+            else
+            {
+                spotifyText = Json.Str(reply, "text");
+                spotifyIsError = !Json.Bool(reply, "connected");
+                var fresh = Json.Obj(reply, "state");
+                if (fresh.Count > 0) Took(fresh);
+            }
+            Present();
+        }
+
+        void OnDisconnect()
+        {
+            if (connecting || !Ready) return;
+            var reply = (Dictionary<string, object>)null;
+            if (Call(delegate { reply = Patient.Overlay("/v1/music/spotify/disconnect", null); }))
+            {
+                var fresh = Json.Obj(reply, "state");
+                if (fresh.Count > 0) Took(fresh);
+                spotifyText = "Spotify is disconnected.";
+                spotifyIsError = false;
+            }
+            Present();
+        }
+
         // ---- showing the state ----
 
         protected override void Lay()
@@ -241,8 +314,12 @@ namespace MiniBot
             Role(controlMessage, messageFor == "control" && messageIsError ? "danger" : "muted");
 
             ShowTextIn(idBox, Json.Str(Settings(), "spotifyClientId"));
-            btnConnect.Enabled = false;
-            btnDisconnect.Enabled = false;
+            bool spotifyOn = Json.Bool(music, "spotify");
+            btnConnect.Text = connecting ? "Waiting…" : (spotifyOn ? "Connect again" : "Connect Spotify");
+            btnConnect.Enabled = ready && !connecting;
+            btnDisconnect.Enabled = ready && spotifyOn && !connecting;
+            spotifyStatus.Text = connecting ? SpotifyWaiting : (spotifyText.Length > 0 ? spotifyText : (spotifyOn ? SpotifyOn : SpotifyOff));
+            Role(spotifyStatus, !connecting && spotifyIsError && spotifyText.Length > 0 ? "danger" : "muted");
             Arrange();
         }
 

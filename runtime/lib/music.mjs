@@ -6,7 +6,7 @@
 // runtime. Titles and artists are text other people wrote: they are cleaned here, shown on the owner's screen, and never sent
 // anywhere (the Gemini side never sees them; see the design, section 7).
 //
-// Nothing is kept on disk. Spotify and the phone arrive in later tasks (`device: 'phone'`, `play`).
+// Nothing is kept on disk here (Spotify's sign-in is kept by spotify.mjs, in the encrypted secrets). The phone arrives in a later task.
 
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +18,7 @@ const fail = (status, error) => Object.assign(new Error(error), { status })
 export const MUSIC_HELPER_FAILED = "Mini can't read the media list right now."
 export const MUSIC_CONTROL_OFF = "Music control is off. Switch on 'Let Mini control music' in Customize > Music."
 export const MUSIC_SHOW_OFF = "Showing what is playing is off. Switch on 'Show what is playing' in Customize > Music."
+const SPOTIFY_FIRST = 'Connect Spotify in Customize > Music first.'
 export const MUSIC_ACTIONS = Object.freeze(['play', 'pause', 'next', 'previous'])
 
 // Three exits of the helper inside this long, and Mini stops trying until the person's settings change again.
@@ -64,15 +65,18 @@ export class Music {
   #listeners = new Set()
   #answers = []
   #phone
+  #spotify
   // The app the person last asked for through Mini: memory only, never saved.
   #lastApp = ''
 
   /**
    * `config()` is the settings as they stand and `trust` the grants; `spawnHelper()` starts a helper (a practice run puts a fake one
-   * here) and gives back a child process. The other options of the design (secrets, fetch, hub, notify) are for Spotify and the phone.
+   * here) and gives back a child process. `spotify` is the Spotify sign-in and player (spotify.mjs; none on the phone's runtime).
+   * The other options of the design (hub, notify) are for the phone.
    */
-  constructor({ config, trust, spawnHelper = defaultSpawn, now = Date.now, restartDelayMs = RESTART_DELAY_MS, phone = false }) {
+  constructor({ config, trust, spawnHelper = defaultSpawn, now = Date.now, restartDelayMs = RESTART_DELAY_MS, phone = false, spotify = null }) {
     this.#phone = phone
+    this.#spotify = spotify
     this.#config = config
     this.#trust = trust
     this.#spawn = spawnHelper
@@ -121,7 +125,8 @@ export class Music {
       show: shown,
       control: this.controlAllowed,
       failed: this.#failed,
-      spotify: false,
+      // Whether a Spotify sign-in is kept: only that, never the token.
+      spotify: this.#spotify?.isConnected === true,
       now: shown ? this.#sessions.map(({ id, ...rest }) => ({ ...rest })) : [],
     }
   }
@@ -372,14 +377,15 @@ export class Music {
     if (wanted === '') return { text: 'Say which song.' }
     if (device === 'phone') return { text: "The phone isn't connected to Music yet." }
     const playingNow = this.#sessions.find(item => item.status === 'playing' && item.current) ?? this.#sessions.find(item => item.status === 'playing')
-    const chosen = clean(app, 80) || this.#lastApp || playingNow?.app || (this.#spotifyConnected ? 'Spotify' : '')
+    const chosen = clean(app, 80) || this.#lastApp || playingNow?.app || ((await this.#spotify?.connected()) ? 'Spotify' : '')
     if (chosen === '') return { text: 'Which app?' }
-    if (/^spotify\b/iu.test(chosen)) return { text: 'Connect Spotify in Customize > Music first.' }
+    if (/^spotify\b/iu.test(chosen)) {
+      if (!this.#spotify) return { text: SPOTIFY_FIRST }
+      const played = await this.#spotify.play({ query: wanted, device })
+      // Spotify did start it: that is the app to use next time the person does not name one.
+      if (played.ok) this.remember('Spotify')
+      return played
+    }
     return { text: 'Passing that to Claude.', handoff: chosen }
-  }
-
-  /** Whether Spotify is signed in. Task 5 makes this real; until then it is never. */
-  get #spotifyConnected() {
-    return false
   }
 }

@@ -29,6 +29,7 @@ import { Prompts } from './prompts.mjs'
 import { Routines } from './routines.mjs'
 import { createRouter, TALK_NEEDS_YES } from './router.mjs'
 import { Secrets } from './secrets.mjs'
+import { createSpotify, SPOTIFY_ACCOUNTS, SPOTIFY_API, spotifyBase } from './spotify.mjs'
 import { Session } from './session.mjs'
 import { parseDue, Todos } from './todos.mjs'
 import { Trust } from './trust.mjs'
@@ -207,7 +208,7 @@ const writeAtomic = async (file, text) => {
   await rename(temp, file)
 }
 
-export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.now, autostart = createAutostart({ dataDir }), keeperOptions = {}, startedByPc = false, platform = platformFor(), overlayKey: givenOverlayKey, phone, musicSpawn }) => {
+export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.now, autostart = createAutostart({ dataDir }), keeperOptions = {}, startedByPc = false, platform = platformFor(), overlayKey: givenOverlayKey, phone, musicSpawn, spotifyOptions = {} }) => {
   const token = newToken()
   // A second secret, handed only to the overlay process and never written to disk: the person's answers in the
   // bot (allow, skip, stop, take over) need it, so nothing that can read runtime.json can answer for them.
@@ -304,7 +305,20 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const cacheFile = join(dataDir, 'runtime-state.json')
   let config = normalizeConfig(undefined)
   // What is playing on this PC and the four controls. Its helper runs only while the settings and the `music` yes say so (`music.sync()`).
-  const music = new Music({ config: () => config, trust, secrets, phone: platform.phone, ...(musicSpawn ? { spawnHelper: musicSpawn } : {}), now })
+  // Spotify, through its official Web API (spotify.mjs). Its two addresses are Spotify's; `MINI_BOT_SPOTIFY_API` and
+  // `MINI_BOT_SPOTIFY_ACCOUNTS` (never the settings) point them at a practice server on this PC instead. The Client ID is the
+  // person's own setting; the sign-in is kept in `secrets`. `spotifyOptions` is for practice runs (a fake browser, a short wait).
+  const spotify = platform.phone
+    ? null
+    : createSpotify({
+        clientId: () => config.music.spotifyClientId,
+        secrets,
+        now,
+        apiBase: spotifyBase(process.env.MINI_BOT_SPOTIFY_API, SPOTIFY_API),
+        accountsBase: spotifyBase(process.env.MINI_BOT_SPOTIFY_ACCOUNTS, SPOTIFY_ACCOUNTS),
+        ...spotifyOptions,
+      })
+  const music = new Music({ config: () => config, trust, secrets, spotify, phone: platform.phone, ...(musicSpawn ? { spawnHelper: musicSpawn } : {}), now })
   computer = new Computer({ now, permissions, activity, config: () => config, isFull: () => trust.get('full'), isOverlayAttached: () => overlay.isAttached, log: logControl })
   keeper = new Keeper({
     dataDir,
@@ -1078,6 +1092,24 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       // `handoff` (the app) says the request is for Mini's Claude session to carry out; Claude's own tool never does that handoff.
       return { text: played.text, ...(played.handoff ? { handoff: played.handoff } : {}), ...(played.ok ? { ok: true } : {}) }
     },
+    // Spotify's sign-in is the person's own act in the bot (Customize > Music), so both answer to the overlay alone. Connect opens
+    // Spotify's page in the browser and answers when that ends (up to two minutes): one sentence, never a token or a code.
+    'POST /v1/music/spotify/connect': async (_body, ctx) => {
+      fromOverlay(ctx)
+      if (!spotify) throw fail(404, 'Spotify is for the PC only.')
+      const text = await spotify.connect()
+      return { text, connected: await spotify.connected(), state: state() }
+    },
+    'POST /v1/music/spotify/disconnect': async (_body, ctx) => {
+      fromOverlay(ctx)
+      if (!spotify) throw fail(404, 'Spotify is for the PC only.')
+      try {
+        await spotify.disconnect()
+      } catch {
+        throw fail(500, 'The Spotify sign-in could not be removed.')
+      }
+      return { connected: false, state: state() }
+    },
     // The calendar: today's events and whether a link is kept (never the link). Setting or removing the link is the person's own
     // act in the bot, so those two answer to the overlay alone; each is noted for undo without the link (see undo.mjs).
     'GET /v1/calendar': async () => {
@@ -1269,6 +1301,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     await undo.load()
     await briefing.load()
     if (!platform.phone) await calendar.linked()
+    if (spotify) await spotify.connected()
     if (!platform.phone) await gemini.load()
     if (!platform.phone) await envKey.ensureFile()
     // Read in the background: it is Windows' decryption, and only the counts in /v1/state wait for it.
@@ -1312,6 +1345,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     cards.clear()
     await keeper.shutdown().catch(() => {})
     music.stop()
+    spotify?.cancel()
     overlay.stop()
     await undo.settled()
     await todos.settled()

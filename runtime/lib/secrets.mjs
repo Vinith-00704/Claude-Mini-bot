@@ -1,5 +1,5 @@
 // The few things that must never sit in plain text on the disk or in the settings: the Gemini key, the calendar's
-// private link and the voiceprint. Each is one file, `<dir>/secrets/<name>.bin`, encrypted for the current Windows
+// private link, the voiceprint and Spotify's refresh token. Each is one file, `<dir>/secrets/<name>.bin`, encrypted for the current Windows
 // user (DPAPI), so another account, or a copy of the file on another PC, reads nothing.
 //
 // A value is never logged and never put in an error message. The data reaches the encryption only on standard input,
@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-export const SECRET_NAMES = ['gemini-key', 'calendar-link', 'voiceprint']
+export const SECRET_NAMES = ['gemini-key', 'calendar-link', 'voiceprint', 'spotify-refresh']
 
 // The PowerShell program is fixed text. Its input is base64 on standard input; its output is base64 on standard output.
 const DPAPI_SCRIPT = (method) =>
