@@ -3,8 +3,9 @@
 // Both switches are the owner's own: nothing is on until they switch it on, and the first time either is switched on the bot asks
 // on its own card ("trust-music") whether Mini may see and control what plays on this PC. That yes covers both switches; this page
 // only waits for it (nothing here answers the card), and switches the setting on, as the owner, once the runtime says it was given.
-// Everything else goes through the same apply route as the rest of Customize. Song titles are text other people wrote: they are
-// shown here and beside the bot on this PC's screen, cut to one line, and go nowhere else.
+// Everything else goes through the same apply route as the rest of Customize (Hold the card too: it only changes how the card is shown,
+// so it is not the owner's gate). Song titles are text other people wrote: they are shown here and on the card the bot holds up on this
+// PC's screen, cut to one line, and go nowhere else.
 //
 // The Spotify card holds the Client ID (an ordinary setting, not a secret). Connect asks the runtime to open Spotify's own sign-in
 // page in the browser and waits (off the window thread, up to two minutes) for the answer; the page only ever hears one sentence
@@ -20,8 +21,9 @@ namespace MiniBot
 {
     public class MusicPage : ScrollPage
     {
-        const string ShowHelp = "Mini reads what is playing on this PC and shows it in a small line beside the bot. Titles stay on this PC.";
-        const string ControlHelp = "Lets the buttons beside the bot, and Mini when you ask, pause, play and skip songs on this PC.";
+        const string ShowHelp = "Mini reads what is playing on this PC and the bot holds it up on a small card above its head: the picture, the title and the artist. All of it stays on this PC.";
+        const string HoldHelp = "How long the bot keeps the card up.";
+        const string ControlHelp = "Lets the buttons on the card, and Mini when you ask, pause, play and skip songs on this PC.";
         const string AskHint = "The first time you switch one of these on, Mini asks for your yes on a card by the bot. One yes covers both.";
         // The address is the one the runtime's loopback server answers on (SPOTIFY_REDIRECT_URI in spotify.mjs): it must be copied exactly.
         const string SpotifyHelp = "One-time setup: make a free app at developer.spotify.com/dashboard and add this Redirect URI to it: http://127.0.0.1:8898/callback (type it exactly; if another program holds port 8898, close it first or Spotify will refuse the sign-in). Paste the app's Client ID here (letters and digits, not a secret), then press Connect. Playing songs needs Spotify Premium.";
@@ -35,8 +37,9 @@ namespace MiniBot
 
         // What is playing and may be done to it.
         readonly CardPanel showCard, controlCard, spotifyCard;
-        readonly Label showLabel, showHelp, nowLine, showMessage;
+        readonly Label showLabel, showHelp, nowLine, showMessage, holdLabel, holdHelp;
         readonly Toggle showSwitch;
+        readonly Segments hold = new Segments();
         readonly Label controlLabel, controlHelp, controlMessage;
         readonly Toggle controlSwitch;
 
@@ -72,6 +75,16 @@ namespace MiniBot
             nowLine.AutoEllipsis = true;
             showMessage = MakeText(showCard, "muted", false);
             showSwitch.Changed += delegate { OnSwitch("show", showSwitch.On); };
+            // Hold the card: not the owner's gate (it only changes how the card is shown), so it goes the ordinary way.
+            holdLabel = MakeText(showCard, "label", true);
+            holdLabel.Text = "Hold the card";
+            hold.Keys = new[] { "change", "always" };
+            hold.Labels = new[] { "When a song starts or changes", "All the time" };
+            hold.AccessibleName = "Hold the card";
+            showCard.Controls.Add(hold);
+            holdHelp = MakeText(showCard, "muted", false);
+            holdHelp.Text = HoldHelp;
+            hold.Changed += delegate { MusicSetting(new Dictionary<string, object> { { "cardHold", hold.Selected } }, false); };
 
             controlCard = MakeCard("Control");
             controlLabel = MakeText(controlCard, "label", true);
@@ -122,9 +135,8 @@ namespace MiniBot
         /// <summary>One player as a line: "Now playing: ♪ Title – Artist" or "Paused: ...", the title as the player gave it.</summary>
         static string PlayerText(Dictionary<string, object> shown)
         {
-            var line = new NowPlayingLine { Title = Json.Str(shown, "title"), Artist = Json.Str(shown, "artist"), App = Json.Str(shown, "app") };
             bool playing = Json.Str(shown, "status") == "playing";
-            return (playing ? "Now playing: " : "Paused: ") + NowPlayingStrip.LineFor(line);
+            return (playing ? "Now playing: " : "Paused: ") + MusicCard.LineFor(Json.Str(shown, "title"), Json.Str(shown, "artist"), Json.Str(shown, "app"));
         }
 
         /// <summary>
@@ -133,8 +145,8 @@ namespace MiniBot
         /// </summary>
         static string NowText(Dictionary<string, object> music)
         {
-            var pc = NowPlayingStrip.PickFor(Json.Arr(music, "now"), true, "pc");
-            var phone = NowPlayingStrip.PickFor(Json.Arr(music, "now"), true, "phone");
+            var pc = MusicCard.PickFor(Json.Arr(music, "now"), true, "pc");
+            var phone = MusicCard.PickFor(Json.Arr(music, "now"), true, "phone");
             if (pc == null && phone == null) return "Nothing is playing.";
             if (phone == null) return "PC: " + PlayerText(pc);
             if (pc == null) return "Phone: " + PlayerText(phone);
@@ -312,6 +324,8 @@ namespace MiniBot
 
             showSwitch.On = showOn;
             controlSwitch.On = controlOn;
+            hold.Selected = Json.Str(Settings(), "cardHold", "change");
+            hold.Enabled = ready;
 
             // What plays now (only while it is shown at all), and why not when it cannot be.
             if (!ready || !showOn) nowLine.Text = "";
@@ -354,6 +368,12 @@ namespace MiniBot
             showSwitch.SetBounds(r.X + labelW, sy + Ui.Px(3), Ui.Px(52), Ui.Px(28));
             sy += RowH + Gap;
             sy += Fit(showHelp, r.X, sy, r.Width);
+            sy += Gap;
+            holdLabel.SetBounds(r.X, sy + Ui.Px(2), r.Width, Ui.Px(22));
+            sy += Ui.Px(26);
+            hold.SetBounds(r.X, sy, r.Width, btnH);
+            sy += btnH + Gap;
+            sy += Fit(holdHelp, r.X, sy, r.Width);
             if (nowLine.Text.Length > 0)
             {
                 nowLine.Visible = true;

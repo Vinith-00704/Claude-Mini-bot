@@ -848,7 +848,7 @@ namespace MiniBot
             if (panel.Visible && bot.Visible) panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
             if (preview != null && !preview.IsDisposed && preview.Visible) PlacePreview();
             PlaceFocusBadge();
-            PlaceMusicStrip();
+            PlaceMusicCard();
             HarvestVoice();
             ShowNotice();
             TickLive();
@@ -1126,7 +1126,7 @@ namespace MiniBot
             try
             {
                 // Every window of the bot is kept out of its pictures: a new window goes in this list and in AttachWindowPicture's.
-                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicStrip, liveRing });
+                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicCard, liveRing });
                 others = ScreenGrab.Windows();
             }
             catch (Exception e)
@@ -2040,7 +2040,7 @@ namespace MiniBot
             try
             {
                 // Every window of the bot is kept out of the picture: a new window goes in this list and in BeginScreenshot's.
-                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicStrip, liveRing }))
+                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicCard, liveRing }))
                 {
                     Native.RECT r;
                     Rectangle area = ScreenGrab.Desktop;
@@ -2451,7 +2451,7 @@ namespace MiniBot
             if (todoWindow != null && !todoWindow.IsDisposed && todoWindow.Visible) list.Add(todoWindow.Bounds);
             if (menu != null && !menu.IsDisposed && menu.Visible) list.Add(menu.Bounds);
             if (strip != null && !strip.IsDisposed && strip.Visible) list.Add(strip.Bounds);
-            if (musicStrip != null && !musicStrip.IsDisposed && musicStrip.Visible) list.Add(musicStrip.Bounds);
+            if (musicCard != null && !musicCard.IsDisposed && musicCard.Visible) list.Add(musicCard.Bounds);
             if (StatusPanelOpen && statusPanel.Visible) list.Add(statusPanel.Bounds);
             // Where the person is typing. (The pointer, grown by Ui.Px(80), is added by the stage for a new spot.)
             var caret = Places.Caret();
@@ -2469,7 +2469,8 @@ namespace MiniBot
             if (!bot.Visible) return Tier.None;
             bool question = Json.Str(Json.Obj(Json.Obj(st, "computer"), "question"), "id").Length > 0 || Json.Str(Json.Obj(st, "card"), "id").Length > 0;
             bool pointed = pointUntil > DateTime.UtcNow || walked || walkStart != DateTime.MinValue;
-            if (bot.Listening || cardId != null || question || controlStatus != "off" || bot.Phase == "error" || pointed) return Tier.Blocked;
+            // The card the crab holds up: it does nothing of its own meanwhile.
+            if (bot.Listening || cardId != null || question || controlStatus != "off" || bot.Phase == "error" || pointed || CardUp()) return Tier.Blocked;
             switch (bot.Phase)
             {
                 case "sending":
@@ -2550,8 +2551,10 @@ namespace MiniBot
             OfferHeld(now, c);
             player.Tick(now, c, MoveList(profile));
 
-            look.Override = player.Pose;
-            bot.Look.Override = player.Pose;
+            // Holding the card up is a pose of its own (the moves are blocked meanwhile, so the two never meet).
+            var held = CardPose() ?? player.Pose;
+            look.Override = held;
+            bot.Look.Override = held;
             bot.ShowName = !player.IsAway;
             // The walk beside a pointed spot moves the bot itself, as it always has; so does a hand dragging it.
             bool pointing = pointUntil != DateTime.MinValue || walked || walkStart != DateTime.MinValue;

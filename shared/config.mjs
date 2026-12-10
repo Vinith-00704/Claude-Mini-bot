@@ -54,6 +54,8 @@ export const HEADS_UP_RANGE = [0, 60]
 export const FOCUS_RANGE = [1, 240]
 // When a reply is said aloud: when the person spoke the prompt, always, or never.
 export const SPEAK_MODES = ['spoken', 'always', 'off']
+// How long the music card stays up: when a song starts or changes (about 10 seconds), or all the time while something is playing.
+export const CARD_HOLDS = ['change', 'always']
 export const VOICE_RATE_RANGE = [-5, 5]
 // The permission mode Mini's own Claude Code session runs in, by Claude Code's names. Skipping permission checks is deliberately not one of them.
 export const SESSION_PERMISSIONS = ['auto', 'acceptEdits', 'manual']
@@ -143,7 +145,8 @@ export const defaultProfile = (id = 'default', name = 'Mini') => ({
 // 6: Gemini and the helpers: the voice group and the Talk live key. A copy written by an earlier version cannot hold them
 //    (see keepWhatACopyCannotHold).
 // 7: Music: the music group. A copy written by an earlier version cannot hold it (see keepWhatACopyCannotHold).
-export const CONFIG_VERSION = 7
+// 8: Music card: music.cardHold. A copy written by an earlier version cannot hold it (the music group is kept whole, see keepWhatACopyCannotHold).
+export const CONFIG_VERSION = 8
 
 export const defaultConfig = () => ({
   version: CONFIG_VERSION,
@@ -177,8 +180,9 @@ export const defaultConfig = () => ({
   voice: { quickChat: false, headphones: false, voiceId: true, headsUpMinutes: 10, headsUpSay: false, briefing: { days: 'off', time: '08:00' }, briefingSay: false, focusMinutes: 25 },
   // Music. Show puts the song that is playing on this PC in the bot, and Control lets Mini pause, skip and play songs; both are off, and
   // behave as off until the person has allowed it (the `music` trust), whatever they say here. The Spotify client id is the person's own
-  // (letters and digits only); it is a public id, not a secret. What is playing is never stored.
-  music: { show: false, control: false, spotifyClientId: '' },
+  // (letters and digits only); it is a public id, not a secret. What is playing is never stored. `cardHold` is how long the card the bot
+  // holds up stays: 'change' (about 10 seconds after a song starts or changes) or 'always' (while something is playing).
+  music: { show: false, control: false, spotifyClientId: '', cardHold: 'change' },
   // Whether the companion was running when the person last started or stopped it.
   wasRunning: false,
 })
@@ -734,6 +738,7 @@ export const normalizeConfig = raw => {
       show: bool(music.show, base.music.show),
       control: bool(music.control, base.music.control),
       spotifyClientId: typeof music.spotifyClientId === 'string' && SPOTIFY_ID.test(music.spotifyClientId) ? music.spotifyClientId : base.music.spotifyClientId,
+      cardHold: pick(music.cardHold, CARD_HOLDS, base.music.cardHold),
     },
     wasRunning: bool(c.wasRunning, base.wasRunning),
   }
@@ -1246,12 +1251,13 @@ const checkVoice = patch => {
 /** Why a change to the music settings cannot be made, or null. These sentences are the ones /mini-bot set gives (fields.ts says the same). */
 const checkMusic = patch => {
   const m = rec(patch)
-  const extra = extraKey(m, ['show', 'control', 'spotifyClientId'])
+  const extra = extraKey(m, ['show', 'control', 'spotifyClientId', 'cardHold'])
   if (extra !== undefined) return `Unknown setting "music.${quoted(extra)}".`
   for (const [key, label] of [['show', 'Show what is playing'], ['control', 'Let Mini control the music']]) {
     if (key in m && typeof m[key] !== 'boolean') return `${label} is on or off.`
   }
   if ('spotifyClientId' in m && !(typeof m.spotifyClientId === 'string' && SPOTIFY_ID.test(m.spotifyClientId))) return 'The Spotify client id is letters and digits only, 100 at most.'
+  if ('cardHold' in m && !CARD_HOLDS.includes(m.cardHold)) return `Hold the card is one of: ${CARD_HOLDS.join(', ')}.`
   return null
 }
 

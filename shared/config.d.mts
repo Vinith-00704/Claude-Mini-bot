@@ -27,10 +27,11 @@ export declare const SPRITE_STATES: readonly ['idle', 'blink', 'listening', 'thi
 export declare const MAX_SPRITE_COLORS: number
 export declare const MAX_SPRITE_FRAMES: number
 export declare const SPEAK_MODES: readonly ['spoken', 'always', 'off']
+export declare const CARD_HOLDS: readonly ['change', 'always']
 export declare const VOICE_RATE_RANGE: readonly [number, number]
 export declare const SESSION_PERMISSIONS: readonly ['auto', 'acceptEdits', 'manual']
 export declare const ACCENTS: readonly ['claude', 'blue', 'green', 'pink', 'orange', 'purple']
-export declare const CONFIG_VERSION: 6
+export declare const CONFIG_VERSION: 8
 export declare const THEMES: readonly ['dark', 'light']
 export declare const PANEL_WIDTH_RANGE: readonly [number, number]
 export declare const PANEL_REPLY_RANGE: readonly [number, number]
@@ -95,6 +96,7 @@ export type SessionPermissions = (typeof SESSION_PERMISSIONS)[number]
 export type Accent = (typeof ACCENTS)[number] | HexColor
 export type Theme = (typeof THEMES)[number]
 export type BriefingDays = (typeof BRIEFING_DAYS)[number]
+export type CardHold = (typeof CARD_HOLDS)[number]
 
 export type Position = { anchor: Anchor } | { anchor: 'custom'; x: number; y: number }
 
@@ -156,9 +158,10 @@ export type Voice = {
 /**
  * Music. `show` puts the song playing on this PC in the bot and `control` lets Mini pause, skip and play songs; both behave as off until
  * the person has allowed it (the `music` trust). `spotifyClientId` is the person's own Spotify client id (letters and digits only, 100 at
- * most; empty is none). What is playing is never a setting.
+ * most; empty is none). `cardHold` is how long the card the bot holds up stays: 'change' (about 10 seconds after a song starts or changes) or
+ * 'always' (while something is playing). What is playing is never a setting.
  */
-export type Music = { show: boolean; control: boolean; spotifyClientId: string }
+export type Music = { show: boolean; control: boolean; spotifyClientId: string; cardHold: CardHold }
 /** The look the runtime reports with its state, ready to draw. Only Clawd wears add-ons. */
 export type Look = { avatar: Avatar; skin: HexColor; sprite?: Sprite; worn: Addon[] }
 
@@ -187,7 +190,7 @@ export type Profile = {
 }
 
 export type Config = {
-  version: 7
+  version: 8
   revision: number
   activeProfileId: string
   profiles: Profile[]

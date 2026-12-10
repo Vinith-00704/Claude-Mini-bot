@@ -6,7 +6,9 @@
 // runtime. Titles and artists are text other people wrote: they are cleaned here, shown on the owner's screen, and never sent
 // anywhere (the Gemini side never sees them; see the design, section 7).
 //
-// Nothing is kept on disk here (Spotify's sign-in is kept by spotify.mjs, in the encrypted secrets).
+// Nothing is kept on disk here (Spotify's sign-in is kept by spotify.mjs, in the encrypted secrets). The small album picture a player
+// publishes (the helper sends it once per song, at most 24 KB) is kept in memory with its row, one per player, and is handed out only by
+// `art(id)`: the screen's state carries just a short id for it (`artId`), and nothing ever logs it or sends it to Gemini or Claude.
 //
 // The phone's music comes through Mini Hub (hubclient.mjs): while Show is on and the hub is there, the phone is asked what it plays
 // every few seconds, its rows are cleaned the same way and listed after the PC's, and a control or a song by name for the phone is
@@ -37,6 +39,11 @@ const ANSWER_WAIT_MS = 3000
 const SETTLE_WAIT_MS = 1500
 const MAX_SESSIONS = 8
 const MAX_LINE = 256 * 1024
+// A picture bigger than this is dropped here (the helper's own cap is 24 KB); the hash the helper names it by is 16 hex characters.
+const MAX_ART_BYTES = 40 * 1024
+const ART_HASH = /^[0-9a-f]{16}$/u
+// What a JPEG starts with, in base64 (FF D8 FF).
+const JPEG_START = '/9j/'
 // The phone: asked every 30 seconds while it answers. A refusal or failure at the hub is a row in the hub's log each time, so after one
 // (a switch off, no phone, the phone asking its owner, any failure) the next ask comes only after 5 minutes, or at once when a music
 // setting or the music yes changes (`sync()`). Not finding the hub writes no row, and a phone that answers "needs access" is a quiet
@@ -92,6 +99,10 @@ export class Music {
   #exits = []
   #restartTimer = null
   #sessions = []
+  // The pictures of the PC's players, by the player's id: { hash, base64 }. Memory only; gone with the row.
+  #art = new Map()
+  // Whether the pictures were being kept at the last `sync()` (Show on and the person's yes): a picture is never kept otherwise.
+  #keepingArt = false
   #version = 0
   #listeners = new Set()
   #answers = []
@@ -155,6 +166,7 @@ export class Music {
     if (!this.#wanted) {
       this.#failed = false
       this.#exits = []
+      this.#keepingArt = false
       this.#halt()
       return
     }
@@ -163,6 +175,12 @@ export class Music {
       this.#failed = false
       this.#exits = []
     }
+    // Pictures are kept only while Show is on and the yes is there: when either goes they are dropped, and when both are back the helper
+    // is started afresh, because it sends a song's picture only once.
+    const keeping = this.#config().music.show === true && this.#trust.get('music') === true
+    if (!keeping) this.#art.clear()
+    else if (!this.#keepingArt && this.#child) this.#halt()
+    this.#keepingArt = keeping
     if (!this.#child && this.#restartTimer === null) this.#start()
     // Control switched off while the phone is being waited for: stop waiting.
     if (!this.controlAllowed) this.#abortActions()
@@ -190,10 +208,26 @@ export class Music {
       failed: this.#failed,
       // Whether a Spotify sign-in is kept: only that, never the token.
       spotify: this.#spotify?.isConnected === true,
-      now: shown ? [...this.#sessions.map(({ id, ...rest }) => ({ ...rest })), ...this.#phoneRows.map(row => ({ ...row, can: { ...row.can } }))] : [],
+      now: shown
+        ? [
+            ...this.#sessions.map(({ id, ...rest }) => ({ ...rest, artId: this.#art.get(id)?.hash ?? null })),
+            ...this.#phoneRows.map(row => ({ ...row, can: { ...row.can }, artId: null })),
+          ]
+        : [],
       phone: shown ? this.#phoneState : 'off',
       phoneNote: shown ? this.#phoneNote : '',
     }
+  }
+
+  /**
+   * The small picture for an `artId` of the PC's rows, as `{ mime, base64 }`, or null: only while the person's Show switch and their yes
+   * to music are on, and only the one a player has now.
+   */
+  art(id) {
+    if (typeof id !== 'string' || !ART_HASH.test(id)) return null
+    if (!(this.#config().music.show === true && this.#trust.get('music') === true)) return null
+    for (const entry of this.#art.values()) if (entry.hash === id) return { mime: 'image/jpeg', base64: entry.base64 }
+    return null
   }
 
   /** Whether the phone is to be asked what it plays: the runtime is on the PC, the hub is known, Show and the person's yes are on. */
@@ -397,6 +431,7 @@ export class Music {
     const child = this.#child
     this.#child = null
     this.#sessions = []
+    this.#art.clear()
     this.#lastApp = ''
     this.#version++
     for (const answer of this.#answers.splice(0)) answer('gone')
@@ -446,6 +481,7 @@ export class Music {
     if (child !== null && this.#child !== child) return
     this.#child = null
     this.#sessions = []
+    this.#art.clear()
     this.#version++
     for (const answer of this.#answers.splice(0)) answer('gone')
     this.#wake()
@@ -478,6 +514,8 @@ export class Music {
     }
     if (!Array.isArray(value.sessions)) return
     const sessions = []
+    const art = new Map()
+    const keeping = this.#config().music.show === true && this.#trust.get('music') === true
     for (const item of value.sessions.slice(0, MAX_SESSIONS)) {
       if (item === null || typeof item !== 'object' || typeof item.id !== 'string' || item.id === '' || item.id.length > 512) continue
       const can = item.can !== null && typeof item.can === 'object' ? item.can : {}
@@ -491,7 +529,17 @@ export class Music {
         can: { play: can.play === true, pause: can.pause === true, next: can.next === true, previous: can.previous === true },
         current: item.current === true,
       })
+      // The picture: the helper names it (`artHash`) on every line that has one and sends it (`art`) only once. A picture that is too big
+      // or is not a JPEG is dropped; one the row already has under the same hash is kept; any other row has none.
+      const hash = keeping && typeof item.artHash === 'string' && ART_HASH.test(item.artHash) ? item.artHash : null
+      if (hash !== null) {
+        const sent = typeof item.art === 'string' && item.art.startsWith(JPEG_START) && Math.floor((item.art.length * 3) / 4) <= MAX_ART_BYTES && /^[A-Za-z0-9+/]+={0,2}$/u.test(item.art)
+        const known = this.#art.get(item.id)
+        if (sent) art.set(item.id, { hash, base64: item.art })
+        else if (known?.hash === hash) art.set(item.id, known)
+      }
     }
+    this.#art = art
     this.#sessions = sessions
     this.#version++
     this.#wake()

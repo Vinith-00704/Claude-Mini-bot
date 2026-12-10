@@ -502,12 +502,12 @@ test('an older copy that went through the shared store, and so says it is curren
   // The runtime's settings, after the changes it took.
   current = { ...current, revision: 9 }
   // An older session writes the shared store back as version 4, without what is new; a newer session reads the store
-  // (which fills in the defaults and says version 7) and pushes the whole copy with its next typed change.
+  // (which fills in the defaults and says version 8) and pushes the whole copy with its next typed change.
   const { status: _status, voice: _voice, ...rest } = current
   const { talkLive: _talkLive, ...oldKeys } = current.hotkey
   const v4copy = { ...rest, hotkey: oldKeys, version: 4, profiles: current.profiles.map(({ addons: _a, wearing: _w, moves: _m, play: _p, ...p }) => p) }
   const stored = normalizeConfig(v4copy)
-  expect([stored.version, stored.profiles[0]!.moves.length, stored.status.strip]).toEqual([7, 0, false])
+  expect([stored.version, stored.profiles[0]!.moves.length, stored.status.strip]).toEqual([8, 0, false])
   // It now carries the defaults for the voice settings and the Talk live key, and says it is current.
   expect([stored.voice.quickChat, stored.voice.focusMinutes, stored.hotkey.talkLive]).toEqual([false, 25, 'off'])
   const pushed = normalizeConfig(keepWhatACopyCannotHold({ ...stored, profiles: stored.profiles.map(p => ({ ...p, appearance: { ...p.appearance, size: 'large' } })) }, current))

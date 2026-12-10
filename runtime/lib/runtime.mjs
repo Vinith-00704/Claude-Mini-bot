@@ -1098,6 +1098,14 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     'POST /v1/focus/stop': () => (focus.stop(), state()),
     // Music on this PC. What is playing is read while Show is on; the controls need Let Mini control music and the person's yes.
     'GET /v1/music/now': () => music.snapshot(),
+    // The small album picture for an `artId` in the state, as { mime, base64 }: 404 when there is none (Show is off, the yes is gone, or the
+    // player has another song now). The bot's overlay and Mini Hub's connector (which both hold the token) ask for it; it is in no state,
+    // no list of what Claude may call, and never logged.
+    'GET /v1/music/art': (_body, ctx) => {
+      const picture = music.art(ctx.query.get('id'))
+      if (picture === null) throw fail(404, 'no such picture')
+      return picture
+    },
     'POST /v1/music/control': async (body, ctx) => {
       if (!MUSIC_ACTIONS.includes(body.action)) throw fail(400, 'action is play, pause, next or previous')
       if (body.device !== undefined && body.device !== 'pc' && body.device !== 'phone') throw fail(400, 'device is pc or phone')

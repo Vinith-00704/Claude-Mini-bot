@@ -20,9 +20,9 @@ namespace MiniBot
     {
         TodoWindow todoWindow;
         FocusBadge focusBadge;
-        NowPlayingStrip musicStrip;
+        MusicCard musicCard;
         Api musicApi;                                // the interface with a longer wait: a control waits for the player to answer
-        DateTime musicPlayedAt = DateTime.MinValue;  // when something last played, so the line stays a moment after a pause
+        Api artApi;                                  // and one for the album picture, asked for off the window thread
         Palette helperPalette = Ui.PaletteFor("dark", "claude");
         string joinCardId, joinUrl;   // the heads-up shown now and its link, as it was shown
         string saidCardId;            // the information card last said aloud, so it is said once
@@ -100,76 +100,287 @@ namespace MiniBot
             if (panel.Visible) avoid.Add(panel.Bounds);
             if (bubble != null && !bubble.IsDisposed && bubble.Visible) avoid.Add(bubble.Bounds);
             if (strip != null && !strip.IsDisposed && strip.Visible) avoid.Add(strip.Bounds);
-            if (musicStrip != null && !musicStrip.IsDisposed && musicStrip.Visible) avoid.Add(musicStrip.Bounds);
+            if (musicCard != null && !musicCard.IsDisposed && musicCard.Visible) avoid.Add(musicCard.Bounds);
             if (preview != null && !preview.IsDisposed && preview.Visible) avoid.Add(preview.Bounds);
             if (StatusPanelOpen && statusPanel.Visible) avoid.Add(statusPanel.Bounds);
             if (menu != null && !menu.IsDisposed && menu.Visible) avoid.Add(menu.Bounds);
             focusBadge.Place(Helpers.FocusBadgeText(Json.Obj(st, "focus")), bot.Bounds, avoid.ToArray(), helperPalette);
         }
 
-        // ---- the now-playing line (Mini Music) ----
+        // ---- the music card (Mini Music) ----
 
-        /// <summary>How long the line stays after the music is paused, so that it can be played again from it.</summary>
-        const double MusicPausedStaySeconds = 120;
+        /// <summary>The card's states: away, rising into place, held up, and being put away.</summary>
+        enum CardState { Hidden, Rising, Held, Tucking }
+
+        /// <summary>How long a card stays up after a song starts or changes, and after a button on it was used, in the default mode.</summary>
+        const double CardHoldSeconds = 10;
+        /// <summary>How long it takes to come up, and to be put away again.</summary>
+        const double CardRiseSeconds = 0.4, CardTuckSeconds = 0.5;
+
+        CardState cardState = CardState.Hidden;
+        DateTime cardSince = DateTime.MinValue;       // when the state began
+        DateTime cardHoldUntil = DateTime.MinValue;   // when the card is put away ("change"); "always" keeps pushing it on
+        DateTime cardRowGoneAt = DateTime.MinValue;   // "always": since when no song has been playing or paused
+        bool cardOwed;                                // a song started or changed while the card could not show: it shows once when it can
+        string cardKey = "";                          // the title and artist of the song seen last
+        string cardPlay = "none";                     // and whether it plays, is paused, or there is none
+        Dictionary<string, object> cardRow;           // the row on the card now
+        Image cardArt;                                // the picture on the card: one only, in memory only, never saved
+        string cardArtId = "", cardArtAsked = "";     // the picture's id on the card, and the last id asked for
+        readonly List<Image> cardArtRetired = new List<Image>();
+
+        /// <summary>The card is up, coming up or going (the crab holds it, and does nothing of its own meanwhile).</summary>
+        bool CardUp() { return cardState != CardState.Hidden; }
 
         /// <summary>
-        /// Every frame: the line for what plays on this PC beside the bot, only while Show what's playing is on and something plays
-        /// (or was playing a moment ago and is paused). Its buttons are there only while Let Mini control music is on. It keeps clear
-        /// of everything that shows access, and is gone while computer control or a pointed spot shows anything.
+        /// What the crab is doing that the card must give way to at once: listening, a question or a card to answer, the panel open,
+        /// something being eaten, Claude at work (or in trouble), or computer control showing anything.
         /// </summary>
-        void PlaceMusicStrip()
+        bool CardBusy()
         {
-            var music = Json.Obj(st, "music");
-            var shown = Json.Bool(music, "show") && !Json.Bool(music, "failed") ? NowPlayingStrip.Pick(Json.Arr(music, "now"), false) : null;
-            if (shown != null) musicPlayedAt = DateTime.UtcNow;
-            // Paused a moment ago: still there, so the person can play it again from the line.
-            else if (Json.Bool(music, "show") && DateTime.UtcNow < musicPlayedAt.AddSeconds(MusicPausedStaySeconds))
-                shown = NowPlayingStrip.Pick(Json.Arr(music, "now"), true);
-            bool show = shown != null && bot.Visible && !player.IsAway && !ControlShowing();
-            if (!show)
-            {
-                if (musicStrip != null && !musicStrip.IsDisposed) musicStrip.Clear();
-                return;
-            }
-            if (musicStrip == null || musicStrip.IsDisposed)
-            {
-                musicStrip = new NowPlayingStrip();
-                musicStrip.Pressed += OnMusicButton;
-            }
-            var avoid = new List<Rectangle>();
-            if (badge.Visible) avoid.Add(badge.Bounds);
-            if (pill.Visible) avoid.Add(pill.Bounds);
-            if (liveRing != null && !liveRing.IsDisposed && liveRing.Visible) avoid.Add(liveRing.Bounds);
-            if (panel.Visible) avoid.Add(panel.Bounds);
-            if (bubble != null && !bubble.IsDisposed && bubble.Visible) avoid.Add(bubble.Bounds);
-            if (strip != null && !strip.IsDisposed && strip.Visible) avoid.Add(strip.Bounds);
-            if (focusBadge != null && !focusBadge.IsDisposed && focusBadge.Visible) avoid.Add(focusBadge.Bounds);
-            if (preview != null && !preview.IsDisposed && preview.Visible) avoid.Add(preview.Bounds);
-            if (StatusPanelOpen && statusPanel.Visible) avoid.Add(statusPanel.Bounds);
-            if (menu != null && !menu.IsDisposed && menu.Visible) avoid.Add(menu.Bounds);
-            var can = Json.Obj(shown, "can");
-            bool playing = Json.Str(shown, "status") == "playing";
-            var line = new NowPlayingLine
-            {
-                Title = Json.Str(shown, "title"),
-                Artist = Json.Str(shown, "artist"),
-                App = Json.Str(shown, "app"),
-                Playing = playing,
-                Control = Json.Bool(music, "control"),
-                CanPrevious = Json.Bool(can, "previous"),
-                CanNext = Json.Bool(can, "next"),
-                CanToggle = Json.Bool(can, playing ? "pause" : "play")
-            };
-            musicStrip.Place(line, bot.Bounds, avoid.ToArray(), helperPalette);
+            if (bot.Listening || bot.Meal != null || cardId != null || panel.Visible || ControlShowing()) return true;
+            if (Json.Str(Json.Obj(st, "card"), "id").Length > 0) return true;
+            string phase = bot.Phase;
+            return phase == "sending" || phase == "thinking" || phase == "working" || phase == "error";
         }
 
-        /// <summary>A button on the line: sent to the runtime off the window's thread (the player can take a moment); a refusal is said in plain words.</summary>
+        /// <summary>How many rows of the crab's art something it wears reaches above the top of its body (a hat, an item held high).</summary>
+        int RowsAboveCrab()
+        {
+            int rows = 0;
+            if (look.WearsAddons)
+                foreach (var a in look.Worn)
+                {
+                    int top = a.Slot == "feet" ? 12 + a.AtY : a.Slot == "hand" ? 2 + a.AtY : a.AtY;
+                    rows = Math.Max(rows, -top);
+                }
+            return rows;
+        }
+
+        /// <summary>
+        /// The crab as drawn: its art, with its hat and one cell to hop into. The card sits over this and never on it.
+        /// </summary>
+        Rectangle CrabRect()
+        {
+            var art = ArtBounds();
+            int cell = Math.Max(1, Painter.BodyPx(look.Size) / 24);
+            int up = (RowsAboveCrab() + 1) * cell;
+            return new Rectangle(art.Left, art.Top - up, art.Width, art.Height + up);
+        }
+
+        /// <summary>
+        /// Every frame: the card the crab holds above its head, with the song of this PC on it. Whether it is up follows the setting "Hold
+        /// the card": when a song starts or changes it comes up for about 10 seconds ("change", the default), or it stays while a session
+        /// is there ("always"; it is put away 10 seconds after the last one ends). It needs Show what's playing and the person's yes, and
+        /// is gone at once while the bot is hidden, asleep or away from home, busy (see CardBusy) or showing computer control.
+        /// </summary>
+        void PlaceMusicCard()
+        {
+            var now = DateTime.UtcNow;
+            var music = Json.Obj(st, "music");
+            bool wanted = Json.Bool(music, "show") && !Json.Bool(music, "failed");
+            string mode = Json.Str(Json.Obj(Json.Obj(st, "config"), "music"), "cardHold", "change");
+            bool always = mode == "always";
+
+            // The song: a session of this PC that has a title (what the old line took too).
+            var row = wanted ? MusicCard.Pick(Json.Arr(music, "now"), true) : null;
+            if (row != null && Json.Str(row, "title").Length == 0) row = null;
+            string play = row == null ? "none" : Json.Str(row, "status");
+            string key = row == null ? "" : Json.Str(row, "title") + "\n" + Json.Str(row, "artist");
+            // A change of title or artist, or a song that starts playing (nothing was; a pause that ends is not one).
+            bool trigger = row != null && ((cardKey.Length > 0 && key != cardKey) || (play == "playing" && cardPlay == "none"));
+            cardKey = key;
+            cardPlay = play;
+            if (!wanted) cardOwed = false;
+            if (row != null) cardRow = row;
+            if (row != null) cardRowGoneAt = DateTime.MinValue;
+            else if (cardRowGoneAt == DateTime.MinValue) cardRowGoneAt = now;
+
+            // Prefetch the picture while there is a song (a few KB over the loopback), so it is there when the card comes up.
+            if (wanted && row != null) WantCardArt(Json.Str(row, "artId"));
+            else if (cardArtId.Length > 0 || cardArt != null || cardArtAsked.Length > 0) ForgetCardArt();
+
+            bool asleep = player.Pose != null && player.Pose.Held == "nap";
+            bool free = wanted && bot.Visible && !asleep && !player.IsAway && !CardBusy();
+            // Hold the card for its 10 seconds again: a new song while it is up (the swap comes with the crab's own actions).
+            if (trigger && !always)
+            {
+                if (CardUp() && cardState != CardState.Tucking) { cardHoldUntil = now.AddSeconds(CardHoldSeconds); cardOwed = false; }
+                else cardOwed = true;
+            }
+
+            // Gone at once, whatever it was doing.
+            if (!free)
+            {
+                if (CardUp()) HideCard();
+                else FlushRetiredArt();
+                return;
+            }
+
+            switch (cardState)
+            {
+                case CardState.Hidden:
+                    // "always": up for any song there. Otherwise a song that started or changed, or one missed meanwhile that still plays.
+                    if (row != null && (always || (cardOwed && (trigger || play == "playing"))))
+                    {
+                        cardOwed = false;
+                        cardState = CardState.Rising;
+                        cardSince = now;
+                        cardHoldUntil = now.AddSeconds(CardHoldSeconds);
+                    }
+                    break;
+                case CardState.Rising:
+                    if ((now - cardSince).TotalSeconds >= CardRiseSeconds) { cardState = CardState.Held; cardSince = now; }
+                    break;
+                case CardState.Held:
+                    if (always)
+                    {
+                        // Up while a song is there, and 10 seconds after the last one ended (then it goes the way it comes in "change").
+                        cardHoldUntil = row != null ? now.AddSeconds(CardHoldSeconds) : cardRowGoneAt.AddSeconds(CardHoldSeconds);
+                    }
+                    else if (row == null) cardHoldUntil = now;
+                    if (now >= cardHoldUntil) { cardState = CardState.Tucking; cardSince = now; }
+                    break;
+                case CardState.Tucking:
+                    if ((now - cardSince).TotalSeconds >= CardTuckSeconds) { HideCard(); return; }
+                    break;
+            }
+            if (cardState == CardState.Hidden) { FlushRetiredArt(); return; }
+            var shown = row ?? cardRow;
+            if (shown == null) { HideCard(); return; }
+
+            if (musicCard == null || musicCard.IsDisposed)
+            {
+                musicCard = new MusicCard();
+                musicCard.Pressed += OnMusicButton;
+            }
+            var screen = Screen.FromRectangle(bot.Bounds);
+            var safe = Rectangle.Intersect(screen.WorkingArea, Rectangle.Inflate(screen.Bounds, -Ui.Px(10), -Ui.Px(10)));
+            double fade = 1;
+            if (!look.Reduced)
+            {
+                double t = (now - cardSince).TotalSeconds;
+                if (cardState == CardState.Rising) fade = Math.Min(1, t / CardRiseSeconds);
+                else if (cardState == CardState.Tucking) fade = Math.Max(0, 1 - t / CardTuckSeconds);
+            }
+            else if (cardState == CardState.Tucking) fade = 0;
+            cardRow = shown;
+            musicCard.Fade(fade);
+            // No room anywhere for it: the card is not up (and the crab is free to do its own things).
+            if (!musicCard.Show(shown, cardArtId.Length > 0 && cardArtId == Json.Str(shown, "artId") ? cardArt : null, Json.Bool(music, "control"), CrabRect(), safe, helperPalette))
+            {
+                HideCard();
+                return;
+            }
+            // A picture that was replaced is let go of only now that the card draws the new one.
+            FlushRetiredArt();
+        }
+
+        void FlushRetiredArt()
+        {
+            foreach (var old in cardArtRetired) old.Dispose();
+            cardArtRetired.Clear();
+        }
+
+        /// <summary>The card away at once; the crab goes back to its own poses.</summary>
+        void HideCard()
+        {
+            cardState = CardState.Hidden;
+            cardSince = DateTime.UtcNow;
+            if (musicCard != null && !musicCard.IsDisposed) musicCard.Hide();
+            FlushRetiredArt();
+        }
+
+        /// <summary>
+        /// The crab's pose while it holds the card up: the right arm up (the crab's own "one-up") and one hop as the card lands. A look that
+        /// is not the crab only hops and leans. Null when the card is not above its head (down, beside it, or motion is reduced).
+        /// </summary>
+        PoseOverride CardPose()
+        {
+            if (cardState == CardState.Hidden || look.Reduced || musicCard == null || musicCard.IsDisposed || !musicCard.Visible || !musicCard.Raised) return null;
+            double t = (DateTime.UtcNow - cardSince).TotalSeconds;
+            // Put away: the arm comes down at the half of it.
+            if (cardState == CardState.Tucking && t > CardTuckSeconds / 2) return null;
+            bool crab = !look.IsCustom && (look.Avatar == "clawd" || look.Avatar == "custom");
+            var pose = new PoseOverride();
+            if (crab) pose.Arms = "one-up";
+            else pose.Lean = 1;
+            if (cardState == CardState.Rising && t >= CardRiseSeconds * 0.5) pose.Lift = 1;
+            return pose;
+        }
+
+        /// <summary>Asks the runtime for the picture of `id` once (off the window thread); the card shows it when it is there.</summary>
+        void WantCardArt(string id)
+        {
+            if (id == null || id.Length == 0)
+            {
+                if (cardArtId.Length > 0 || cardArt != null || cardArtAsked.Length > 0) ForgetCardArt();
+                return;
+            }
+            if (id == cardArtAsked) return;
+            cardArtAsked = id;
+            if (artApi == null) artApi = api.Patient(5);
+            var call = artApi;
+            var post = ui;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                Image picture = null;
+                try
+                {
+                    var answer = call.Get("/v1/music/art?id=" + Uri.EscapeDataString(id));
+                    string text = Json.Str(answer, "base64");
+                    // The runtime's own cap is 40 KB of picture: anything bigger than that is not one of its pictures.
+                    if (text.Length > 0 && text.Length <= 60000)
+                    {
+                        var bytes = Convert.FromBase64String(text);
+                        using (var memory = new System.IO.MemoryStream(bytes))
+                        using (var decoded = Image.FromStream(memory))
+                        {
+                            if (decoded.Width <= 512 && decoded.Height <= 512) picture = new Bitmap(decoded);
+                        }
+                    }
+                }
+                catch (Exception) { picture = null; }
+                // The window loop may have ended meanwhile: then nothing is handed back (and the picture is let go of).
+                try
+                {
+                    post.Post(delegate
+                    {
+                        // Another song since: this picture is not wanted.
+                        if (cardArtAsked != id) { if (picture != null) picture.Dispose(); return; }
+                        if (cardArt != null) cardArtRetired.Add(cardArt);
+                        cardArt = picture;
+                        cardArtId = picture == null ? "" : id;
+                    }, null);
+                }
+                catch (Exception) { if (picture != null) picture.Dispose(); }
+            });
+        }
+
+        /// <summary>No song, or Show is off: the picture is let go of.</summary>
+        void ForgetCardArt()
+        {
+            cardArtAsked = "";
+            cardArtId = "";
+            if (cardArt != null) cardArtRetired.Add(cardArt);
+            cardArt = null;
+            // Nothing draws it any more: it can go at once unless the card is still up with it for one more frame.
+            if (!CardUp() || musicCard == null || musicCard.IsDisposed || !musicCard.Visible)
+            {
+                foreach (var old in cardArtRetired) old.Dispose();
+                cardArtRetired.Clear();
+            }
+        }
+
+        /// <summary>A button on the card: sent to the runtime off the window's thread (the player can take a moment); a refusal is said in plain words.</summary>
         void OnMusicButton(string action)
         {
             var music = Json.Obj(st, "music");
             if (!Json.Bool(music, "control")) return;
-            var shown = NowPlayingStrip.Pick(Json.Arr(music, "now"), true);
-            string send = action == "toggle" ? (shown != null && Json.Str(shown, "status") == "playing" ? "pause" : "play") : action;
+            // A button used keeps the card up for another 10 seconds.
+            if (cardState == CardState.Held || cardState == CardState.Rising) cardHoldUntil = DateTime.UtcNow.AddSeconds(CardHoldSeconds);
+            var shown = cardRow ?? MusicCard.Pick(Json.Arr(music, "now"), true);
+            string send = action == "playpause" ? (shown != null && Json.Str(shown, "status") == "playing" ? "pause" : "play") : action;
             if (musicApi == null) musicApi = api.Patient(8);
             var call = musicApi;
             var post = ui;
@@ -178,7 +389,7 @@ namespace MiniBot
                 string text = null;
                 try
                 {
-                    // The line is about the PC's player, so its buttons control the PC (never the phone, even when only the phone plays).
+                    // The card is about the PC's player, so its buttons control the PC (never the phone, even when only the phone plays).
                     var answer = call.Post("/v1/music/control", new Dictionary<string, object> { { "action", send }, { "device", "pc" } });
                     if (!Json.Bool(answer, "ok")) text = Json.Str(answer, "text");
                 }
@@ -359,7 +570,10 @@ namespace MiniBot
         {
             if (todoWindow != null && !todoWindow.IsDisposed) todoWindow.Dispose();
             if (focusBadge != null && !focusBadge.IsDisposed) focusBadge.Dispose();
-            if (musicStrip != null && !musicStrip.IsDisposed) musicStrip.Dispose();
+            if (musicCard != null && !musicCard.IsDisposed) musicCard.Dispose();
+            if (cardArt != null) cardArt.Dispose();
+            foreach (var old in cardArtRetired) old.Dispose();
+            cardArtRetired.Clear();
         }
     }
 }
