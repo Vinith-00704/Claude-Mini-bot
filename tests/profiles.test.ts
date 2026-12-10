@@ -191,7 +191,7 @@ test('a bot that still has the old factory look takes the new default; a customi
     ],
   }
   const migrated = normalizeConfig(old)
-  expect(migrated.version).toBe(6)
+  expect(migrated.version).toBe(7)
   expect(migrated.profiles.map(p => [p.name, p.avatar, p.appearance.skin])).toEqual([
     ['Mini', 'clawd', 'claude'],
     ['avis', 'ghost', 'sunrise'],
@@ -204,7 +204,7 @@ test('a bot that still has the old factory look takes the new default; a customi
 
 test('settings from version 4 read as the current version, with play on, sometimes, and the PC status off but reactions on', async () => {
   const read = normalizeConfig({ version: 4, profiles: [{ id: 'a', name: 'A' }] })
-  expect(read.version).toBe(6)
+  expect(read.version).toBe(7)
   expect(read.profiles[0]).toMatchObject({ addons: [], wearing: {}, moves: [], play: { on: true, often: 'sometimes', off: [] } })
   expect(read.status).toEqual({ strip: false, react: true })
   // What the bot wears is a built-in add-on or one of its own; anything else is dropped.

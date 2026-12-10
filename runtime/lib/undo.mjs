@@ -105,12 +105,12 @@ const VOICE_WORDS = { headsUpMinutes: 'the heads-up', headsUpSay: 'the heads-up'
 /**
  * Whether a settings patch touches what Mini or Claude is allowed to do, what the microphone may hear or what leaves the PC, or a
  * safety switch: the session's permissions, computer control, the shortcuts, startup (what starts the companion, and when it stops),
- * Quick chat, "I use headphones", voice ID, what makes the bot listen or talk (live.followUp, live.review, live.speak) and the notices
+ * Quick chat, "I use headphones", voice ID, the music settings, what makes the bot listen or talk (live.followUp, live.review, live.speak) and the notices
  * about access (notifications.enabled, notifications.onAccessChange). Only the voice's name and speed in `live` are left to undo.
  */
 const touchesAGate = patch =>
   'hotkey' in patch || 'computer' in patch || 'startup' in patch || 'permissions' in rec(patch.assistant) || 'session' in rec(patch.assistant) ||
-  'quickChat' in rec(patch.voice) || 'headphones' in rec(patch.voice) || 'voiceId' in rec(patch.voice) ||
+  'quickChat' in rec(patch.voice) || 'headphones' in rec(patch.voice) || 'voiceId' in rec(patch.voice) || 'music' in patch ||
   'followUp' in rec(patch.live) || 'review' in rec(patch.live) || 'speak' in rec(patch.live) ||
   'enabled' in rec(patch.notifications) || 'onAccessChange' in rec(patch.notifications)
 

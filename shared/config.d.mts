@@ -153,6 +153,12 @@ export type Voice = {
   briefingSay: boolean
   focusMinutes: number
 }
+/**
+ * Music. `show` puts the song playing on this PC in the bot and `control` lets Mini pause, skip and play songs; both behave as off until
+ * the person has allowed it (the `music` trust). `spotifyClientId` is the person's own Spotify client id (letters and digits only, 100 at
+ * most; empty is none). What is playing is never a setting.
+ */
+export type Music = { show: boolean; control: boolean; spotifyClientId: string }
 /** The look the runtime reports with its state, ready to draw. Only Clawd wears add-ons. */
 export type Look = { avatar: Avatar; skin: HexColor; sprite?: Sprite; worn: Addon[] }
 
@@ -181,7 +187,7 @@ export type Profile = {
 }
 
 export type Config = {
-  version: 6
+  version: 7
   revision: number
   activeProfileId: string
   profiles: Profile[]
@@ -203,6 +209,8 @@ export type Config = {
   status: Status
   /** Gemini and the helpers. */
   voice: Voice
+  /** Music. */
+  music: Music
   wasRunning: boolean
 }
 
@@ -233,6 +241,7 @@ export type SettingsPatch = {
   assistant?: Partial<Config['assistant']>
   status?: Partial<Status>
   voice?: Partial<Omit<Voice, 'briefing'>> & { briefing?: Partial<Voice['briefing']> }
+  music?: Partial<Music>
   onboarded?: boolean
   visible?: boolean
 }

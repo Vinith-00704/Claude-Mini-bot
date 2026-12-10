@@ -432,7 +432,7 @@ test('the state carries a ready-made look: the art of what Clawd wears, or the b
   assert.equal(wardrobe.addons.length, 13)
   assert.deepEqual(wardrobe.clips.map(c => c.id), BUILTIN_CLIP_IDS)
   assert.equal(wardrobe.habits.length, 18)
-  assert.equal((await api('GET', '/v1/health')).body.version, 10)
+  assert.equal((await api('GET', '/v1/health')).body.version, 11)
 })
 
 test('a copy of the settings from an older session does not take away moves, clothes or the PC status', async () => {

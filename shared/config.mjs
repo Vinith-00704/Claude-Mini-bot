@@ -142,7 +142,8 @@ export const defaultProfile = (id = 'default', name = 'Mini') => ({
 // 5: add-ons, moves and play in each bot, the PC status beside them.
 // 6: Gemini and the helpers: the voice group and the Talk live key. A copy written by an earlier version cannot hold them
 //    (see keepWhatACopyCannotHold).
-export const CONFIG_VERSION = 6
+// 7: Music: the music group. A copy written by an earlier version cannot hold it (see keepWhatACopyCannotHold).
+export const CONFIG_VERSION = 7
 
 export const defaultConfig = () => ({
   version: CONFIG_VERSION,
@@ -174,6 +175,10 @@ export const defaultConfig = () => ({
   // whether only the owner's voice may hand work to Claude. Heads-up is how many minutes before a meeting (0 is never), the briefing
   // is when and on which days, and each can be said aloud. Focus is the length a focus session has unless told another.
   voice: { quickChat: false, headphones: false, voiceId: true, headsUpMinutes: 10, headsUpSay: false, briefing: { days: 'off', time: '08:00' }, briefingSay: false, focusMinutes: 25 },
+  // Music. Show puts the song that is playing on this PC in the bot, and Control lets Mini pause, skip and play songs; both are off, and
+  // behave as off until the person has allowed it (the `music` trust), whatever they say here. The Spotify client id is the person's own
+  // (letters and digits only); it is a public id, not a secret. What is playing is never stored.
+  music: { show: false, control: false, spotifyClientId: '' },
   // Whether the companion was running when the person last started or stopped it.
   wasRunning: false,
 })
@@ -185,6 +190,8 @@ const num = (value, min, max, fallback) =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback
 const text = (value, max, fallback) => (typeof value === 'string' ? value.slice(0, max) : fallback)
 const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/
+// The Spotify client id: the person's own, letters and digits only, 100 at most (empty is none).
+const SPOTIFY_ID = /^[A-Za-z0-9]{0,100}$/
 
 /** A colour written "#3fa7d6", in its one spelling, or null. */
 export const hexColor = raw => {
@@ -663,6 +670,7 @@ export const normalizeConfig = raw => {
   const status = rec(c.status)
   const voice = rec(c.voice)
   const briefing = rec(voice.briefing)
+  const music = rec(c.music)
   return {
     version: CONFIG_VERSION,
     revision: num(c.revision, 0, Number.MAX_SAFE_INTEGER, 0),
@@ -722,6 +730,11 @@ export const normalizeConfig = raw => {
       briefingSay: bool(voice.briefingSay, base.voice.briefingSay),
       focusMinutes: num(voice.focusMinutes, ...FOCUS_RANGE, base.voice.focusMinutes),
     },
+    music: {
+      show: bool(music.show, base.music.show),
+      control: bool(music.control, base.music.control),
+      spotifyClientId: typeof music.spotifyClientId === 'string' && SPOTIFY_ID.test(music.spotifyClientId) ? music.spotifyClientId : base.music.spotifyClientId,
+    },
     wasRunning: bool(c.wasRunning, base.wasRunning),
   }
 }
@@ -730,15 +743,15 @@ export const normalizeConfig = raw => {
  * A whole copy of the settings, as Claude Code's side sends it, with what that copy cannot hold kept from the settings
  * as they stand. A Claude Code session that was opened before an update still runs the older code, shares the stored
  * settings with newer sessions, and writes them back without a bot's own art, its own colours, the newer shortcuts, a
- * bot's add-ons, clothes, moves and play, the PC status, or the voice settings.
+ * bot's add-ons, clothes, moves and play, the PC status, the voice settings, or the music settings.
  * Its silence about those is not a wish to remove them.
  *
  * Pixel art is only ever removed with its bot (or by a change asked for in the bot itself), so a copy that lacks the art
  * of a bot that has some is taken for such a copy, whatever version it says it is.
  *
  * Nothing on Claude Code's side changes a bot's add-ons, clothes, moves or play, or the PC status: only the bot does
- * (and a design's Use it, there). So for every bot these settings already have, those, the PC status, the voice settings
- * and the Talk live key are kept as they stand whatever version the copy says it is (Claude Code's side changes the voice
+ * (and a design's Use it, there). So for every bot these settings already have, those, the PC status, the voice settings, the
+ * music settings and the Talk live key are kept as they stand whatever version the copy says it is (Claude Code's side changes the voice
  * settings and the Talk live key through the apply route's own settings change, never through a whole copy): an older
  * session's copy can reach here through the shared store
  * marked as the current version. The one exception is settings that have never taken a change (revision 0: the
@@ -780,6 +793,8 @@ export const keepWhatACopyCannotHold = (incoming, current) => {
     ...(keepOwn || !isRec(c.status) ? { status: current.status } : {}),
     // Nor the voice settings, on the same terms as the PC status.
     ...(keepOwn || !isRec(c.voice) ? { voice: current.voice } : {}),
+    // Nor the music settings, on the same terms.
+    ...(keepOwn || !isRec(c.music) ? { music: current.music } : {}),
   }
 }
 
@@ -1204,7 +1219,7 @@ export const patchProfile = (config, id, patch) => {
   }
 }
 
-const SETTINGS_KEYS = ['sound', 'notifications', 'startup', 'display', 'hotkey', 'computer', 'live', 'assistant', 'status', 'voice', 'onboarded', 'visible']
+const SETTINGS_KEYS = ['sound', 'notifications', 'startup', 'display', 'hotkey', 'computer', 'live', 'assistant', 'status', 'voice', 'music', 'onboarded', 'visible']
 
 /** Why a change to Gemini and the helpers cannot be made, or null. These sentences are the ones /mini-bot set gives (fields.ts says the same). */
 const checkVoice = patch => {
@@ -1225,6 +1240,18 @@ const checkVoice = patch => {
     if ('days' in b && !BRIEFING_DAYS.includes(b.days)) return `Briefing days is one of: ${BRIEFING_DAYS.join(', ')}.`
     if ('time' in b && !(typeof b.time === 'string' && TIME_OF_DAY.test(b.time))) return 'The briefing time is a time of day written HH:MM on a 24-hour clock, such as 08:00.'
   }
+  return null
+}
+
+/** Why a change to the music settings cannot be made, or null. These sentences are the ones /mini-bot set gives (fields.ts says the same). */
+const checkMusic = patch => {
+  const m = rec(patch)
+  const extra = extraKey(m, ['show', 'control', 'spotifyClientId'])
+  if (extra !== undefined) return `Unknown setting "music.${quoted(extra)}".`
+  for (const [key, label] of [['show', 'Show what is playing'], ['control', 'Let Mini control the music']]) {
+    if (key in m && typeof m[key] !== 'boolean') return `${label} is on or off.`
+  }
+  if ('spotifyClientId' in m && !(typeof m.spotifyClientId === 'string' && SPOTIFY_ID.test(m.spotifyClientId))) return 'The Spotify client id is letters and digits only, 100 at most.'
   return null
 }
 
@@ -1306,7 +1333,7 @@ export const patchSettings = (config, patch) => {
   const p = rec(patch)
   const extra = Object.keys(p).find(k => !SETTINGS_KEYS.includes(k))
   if (extra) return { error: `Unknown setting "${extra}".` }
-  const bad = checkHotkeys(config, p.hotkey) ?? checkComputer(config, p.computer) ?? checkLive(p.live) ?? checkAssistant(p.assistant) ?? checkStatus(p.status) ?? checkVoice(p.voice)
+  const bad = checkHotkeys(config, p.hotkey) ?? checkComputer(config, p.computer) ?? checkLive(p.live) ?? checkAssistant(p.assistant) ?? checkStatus(p.status) ?? checkVoice(p.voice) ?? checkMusic(p.music)
   if (bad) return { error: bad }
   const merged = {
     ...config,
@@ -1322,6 +1349,7 @@ export const patchSettings = (config, patch) => {
     assistant: { ...config.assistant, ...rec(p.assistant) },
     status: { ...config.status, ...rec(p.status) },
     voice: { ...config.voice, ...rec(p.voice), briefing: { ...config.voice.briefing, ...rec(rec(p.voice).briefing) } },
+    music: { ...config.music, ...rec(p.music) },
   }
   return { config: normalizeConfig(merged), message: 'Settings updated.' }
 }

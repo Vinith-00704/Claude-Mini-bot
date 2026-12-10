@@ -1,5 +1,5 @@
 // What the person has allowed for good, until they take it back: listening for the bot's name, full access
-// to the mouse and keyboard, the microphone button, and Google's Gemini (talking live, and Quick chat). Unlike the grants in permissions.mjs these survive a
+// to the mouse and keyboard, the microphone button, Google's Gemini (talking live, and Quick chat), and music (seeing and controlling what plays on this PC). Unlike the grants in permissions.mjs these survive a
 // restart, because a companion that starts with the PC has nobody to ask.
 //
 // Turning one on takes the person's own answer in the bot (the runtime only calls `set(.., true)` from the
@@ -7,11 +7,11 @@
 
 import { readFile, rename, writeFile } from 'node:fs/promises'
 
-export const TRUST_KINDS = ['listen', 'full', 'mic', 'gemini']
+export const TRUST_KINDS = ['listen', 'full', 'mic', 'gemini', 'music']
 
 export class Trust {
   #file
-  #state = { listen: false, full: false, mic: false, gemini: false }
+  #state = { listen: false, full: false, mic: false, gemini: false, music: false }
 
   constructor({ file }) {
     this.#file = file

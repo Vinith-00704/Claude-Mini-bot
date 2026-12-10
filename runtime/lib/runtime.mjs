@@ -44,7 +44,8 @@ import { Voiceprint, voiceIdInstalled } from './voiceprint.mjs'
 // 8: the notice that Mini Hub is waiting for the owner's answer.
 // 9: add-ons, moves, the look in the state, the wardrobe.
 // 10: Gemini and the helpers.
-export const VERSION = 10
+// 11: Music.
+export const VERSION = 11
 const MAX_BODY = 64 * 1024
 // The list of slash commands is a long request: a session with many skills makes it so.
 // So is the overlay's report of a look or a step, which carries a picture of the screen, and
@@ -112,12 +113,15 @@ export const OFF_FLAG = 'turned-off'
 
 const fail = (status, error) => Object.assign(new Error(error), { status })
 const VOICE_ID_OFF_OWNER_ONLY = 'Only you can switch voice ID off, in the bot.'
-// Switching these on widens what leaves the PC or what the microphone may hear, so only the person's own click in the bot does it.
-// Off is open to anyone: it only narrows.
+// Switching these on widens what leaves the PC, what the microphone may hear or what Mini may see and do on this PC, so only the person's
+// own click in the bot does it. Off is open to anyone: it only narrows. Each is [group, key, sentence].
 const OWNER_ONLY_ON = [
-  ['quickChat', 'Only you can switch Quick chat on, in the bot (Customize > Voice).'],
-  ['headphones', 'Only you can switch "I use headphones" on, in the bot (Customize > Voice).'],
+  ['voice', 'quickChat', 'Only you can switch Quick chat on, in the bot (Customize > Voice).'],
+  ['voice', 'headphones', 'Only you can switch "I use headphones" on, in the bot (Customize > Voice).'],
+  ['music', 'show', 'Only you can switch Show what is playing on, in the bot (Customize > Music).'],
+  ['music', 'control', 'Only you can switch Let Mini control the music on, in the bot (Customize > Music).'],
 ]
+const MUSIC_NEEDS_YES = 'Mini needs your yes first. Switch it on in Customize > Music.'
 
 /**
  * The `about` line Claude sends with a designed move or add-on: as design_bot's (one line, cut to 160 characters), and
@@ -246,6 +250,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     const day = line.at.slice(0, 10)
     void appendFile(join(computerLogDir, `${day}.jsonl`), JSON.stringify(line) + '\n').catch(() => {})
   }
+  // The music side (Task 2 of Mini Music builds it); until then nothing follows the music settings.
+  let music = null
   // Built below the configuration it reads, at its first use.
   let computer = null
   const screenshotsDir = resolve(join(dataDir, 'screenshots'))
@@ -339,7 +345,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     let normalized = normalizeConfig(next)
     if (config.voice.voiceId && !normalized.voice.voiceId && !ownerSaid) normalized = { ...normalized, voice: { ...normalized.voice, voiceId: true } }
     if (!ownerSaid) {
-      for (const [key] of OWNER_ONLY_ON) if (!config.voice[key] && normalized.voice[key]) normalized = { ...normalized, voice: { ...normalized.voice, [key]: false } }
+      for (const [group, key] of OWNER_ONLY_ON) if (!config[group][key] && normalized[group][key]) normalized = { ...normalized, [group]: { ...normalized[group], [key]: false } }
     }
     if (sameChoices(normalized, config)) return
     const was = config.assistant
@@ -364,12 +370,13 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   const TRUST_QUESTIONS = {
     listen: () => `Let ${activeProfile(config).name} listen for its name all the time, so you can just say "Hey ${activeProfile(config).name}"?\nYour microphone stays on, and a small mark on your screen says so the whole time. Listening happens on this PC: nothing leaves it until you say the name, and then only what you say to it goes to Claude. You can turn it off any time.`,
     gemini: () => `Let ${activeProfile(config).name} talk to you through Google's Gemini? While Talk live is on, what you say is streamed to Google to answer you, and while Quick chat is on, what you type goes to Gemini first. On Google's free tier, Google may use it to improve its products. Claude's answers, your to-dos, calendar and voiceprint never go to Google. Nothing is sent while both are off. You can turn it off any time.`,
+    music: () => 'Let Mini see what song is playing on this PC and control it? Titles stay on this PC. Nothing is sent to Google or Spotify except the song you ask Mini to play.',
     full: () => `Give Claude full access to your mouse and keyboard?\nClaude Code's session can then use any app without asking you first or about every step. It still asks you before anything important: sending, deleting, buying, submitting, and deleting, adding or changing files, programs and settings. It only ever acts on what you ask it. You still see it working, moving your mouse pauses it, ${config.computer.stopKey} stops it, and every step is logged. It stays on until you turn it off. It can never use terminals and code editors, password managers, sign-in or security screens, administrator windows or password fields.`,
   }
 
   /** Puts up the question that turns one of them on. Only the person's own click in the bot can answer it. */
   const askTrust = kind => {
-    if (!TRUST_QUESTIONS[kind]) throw fail(400, 'what is listen, full or gemini')
+    if (!TRUST_QUESTIONS[kind]) throw fail(400, 'what is listen, full, gemini or music')
     if (!overlay.isAttached) throw fail(409, 'the bot is not on the screen to ask you')
     if (trust.get(kind)) return
     cards.dismiss(`trust-${kind}`)
@@ -404,6 +411,11 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     if (kind === 'listen') voice.stop()
     if (kind === 'gemini') endLive()
     if (kind === 'full' && computer.snapshot().status !== 'off') computer.stop({ reason: 'full access was turned off' })
+    if (kind === 'music') {
+      // Taking music back switches both settings off at once (nothing is asked for that), then the music side follows the settings.
+      if (config.music.show || config.music.control) setConfig({ ...config, music: { ...config.music, show: false, control: false } })
+      music?.sync?.()
+    }
   }
 
   /** The one time the person is asked whether they want Mini as an always-on assistant. */
@@ -638,8 +650,10 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     // Switching voice ID off lets every voice ask for anything: only the person's own click in the bot may do it. On asks nothing.
     const ownerSaid = sameToken(ctx?.overlayKey ?? '', overlayKey)
     if (before.voice.voiceId && !result.config.voice.voiceId && !ownerSaid) throw fail(403, VOICE_ID_OFF_OWNER_ONLY)
-    // Quick chat and headphones switched on need the same click; switching them off asks nothing.
-    if (!ownerSaid) for (const [key, sentence] of OWNER_ONLY_ON) if (!before.voice[key] && result.config.voice[key]) throw fail(403, sentence)
+    // Quick chat, headphones and the music switches switched on need the same click; switching them off asks nothing.
+    if (!ownerSaid) for (const [group, key, sentence] of OWNER_ONLY_ON) if (!before[group][key] && result.config[group][key]) throw fail(403, sentence)
+    // A music switch also needs the person's yes to music itself (the card the bot asks first).
+    for (const key of ['show', 'control']) if (!before.music[key] && result.config.music[key] && !trust.get('music')) throw fail(403, MUSIC_NEEDS_YES)
     setConfig(result.config, { ownerSaid })
     // Noted from the settings as they now stand (read back through the same rules as stored ones), which is what undo will compare.
     noteForUndo(entryFor(before, op, config, result.message))
