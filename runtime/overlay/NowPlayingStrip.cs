@@ -1,5 +1,7 @@
 // The small "now playing" line beside the bot: `♪ Title – Artist`, cut to one line, with previous, play or pause, and next buttons
-// while Mini may control the music. It is shown only while Show what's playing is on and something plays on this PC.
+// while Mini may control the music. It is shown only while Show what's playing is on and something plays on this PC: its buttons
+// control the PC, so a player on the phone (a row with `device` "phone" in `music.now`) is never picked for it; the phone's rows are
+// for the Music page's line and the hub's tile.
 //
 // It sits under the bot, else above it, else to one side: never over the bot itself (its listening mark), the strip at the top of
 // the main screen (the access badge and the listening mark), the edges of a screen (computer control's frame) or anything else it
@@ -74,10 +76,17 @@ namespace MiniBot
         }
 
         /// <summary>
-        /// The player the line is about, from the state's `music.now`: the one Windows calls current if it plays, else any that plays;
+        /// The PC's player the line is about, from the state's `music.now`: the one Windows calls current if it plays, else any that plays;
         /// with `includePaused`, else the current one that is paused, else the first that is not stopped. Null when there is none.
+        /// The phone's rows are never taken (a row with no `device`, from an older runtime, is the PC's).
         /// </summary>
         public static Dictionary<string, object> Pick(object[] now, bool includePaused)
+        {
+            return PickFor(now, includePaused, "pc");
+        }
+
+        /// <summary>The same for one device's rows: "pc" or "phone".</summary>
+        public static Dictionary<string, object> PickFor(object[] now, bool includePaused, string device)
         {
             Dictionary<string, object> anyPlaying = null, current = null, other = null;
             if (now != null)
@@ -86,6 +95,8 @@ namespace MiniBot
                 {
                     var row = item as Dictionary<string, object>;
                     if (row == null) continue;
+                    string from = Json.Str(row, "device");
+                    if ((from == null || from.Length == 0 ? "pc" : from) != device) continue;
                     string status = Json.Str(row, "status");
                     if (status == "playing")
                     {

@@ -119,14 +119,26 @@ namespace MiniBot
             return Json.Bool(Json.Obj(state, "trust"), "music");
         }
 
-        /// <summary>The line for what plays now: the title as the player gave it, cut to one line when it is drawn.</summary>
-        static string NowText(Dictionary<string, object> music)
+        /// <summary>One player as a line: "Now playing: ♪ Title – Artist" or "Paused: ...", the title as the player gave it.</summary>
+        static string PlayerText(Dictionary<string, object> shown)
         {
-            var shown = NowPlayingStrip.Pick(Json.Arr(music, "now"), true);
-            if (shown == null) return "Nothing is playing.";
             var line = new NowPlayingLine { Title = Json.Str(shown, "title"), Artist = Json.Str(shown, "artist"), App = Json.Str(shown, "app") };
             bool playing = Json.Str(shown, "status") == "playing";
             return (playing ? "Now playing: " : "Paused: ") + NowPlayingStrip.LineFor(line);
+        }
+
+        /// <summary>
+        /// The line for what plays now, cut to one line when it is drawn: the PC's player, and the phone's too when it is read (each
+        /// marked "PC" or "Phone"). With only the PC, just the PC's line, as before.
+        /// </summary>
+        static string NowText(Dictionary<string, object> music)
+        {
+            var pc = NowPlayingStrip.PickFor(Json.Arr(music, "now"), true, "pc");
+            var phone = NowPlayingStrip.PickFor(Json.Arr(music, "now"), true, "phone");
+            if (pc == null && phone == null) return "Nothing is playing.";
+            if (phone == null) return PlayerText(pc);
+            if (pc == null) return "Phone: " + PlayerText(phone);
+            return "PC: " + PlayerText(pc) + "   Phone: " + PlayerText(phone);
         }
 
         // ---- the switches ----

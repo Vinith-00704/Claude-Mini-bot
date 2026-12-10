@@ -187,7 +187,7 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
           // Titles and artists are other people's words: they go to the person's screen and never into `result`.
           if (!(music.snapshot().on && config().music.show === true && trust.get('music') === true)) return { result: `failed: ${MUSIC_SHOW_OFF}`, shown: MUSIC_SHOW_OFF }
           const rows = music.snapshot().now.filter(row => row.status !== 'stopped').slice(0, MAX_MUSIC_LINES)
-          const lines = rows.map(row => `${row.status === 'playing' ? 'Playing now' : 'Paused'}: ${[row.title, row.artist].filter(Boolean).join(' – ') || 'Unknown song'} (${row.app})`)
+          const lines = rows.map(row => `${row.status === 'playing' ? 'Playing now' : 'Paused'}: ${[row.title, row.artist].filter(Boolean).join(' – ') || 'Unknown song'} (${row.app}${row.device === 'phone' ? ' on the phone' : ''})`)
           return { result: SHOWN, shown: lines.length === 0 ? 'Nothing is playing.' : lines.join('\n') }
         }
         case 'music_control': {
@@ -199,7 +199,8 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
         case 'music_play': {
           if (!music.controlAllowed) return { result: `failed: ${MUSIC_CONTROL_OFF}`, shown: MUSIC_CONTROL_OFF }
           const played = await music.play({ query: typeof a.query === 'string' ? a.query : '', app: typeof a.app === 'string' ? a.app : undefined, device: given(a.device) })
-          if (!played.handoff) return played.ok ? { result: 'playing', shown: played.text } : { result: `failed: ${played.text}`, shown: played.text }
+          // Gemini is told 'playing' or a sentence with no title and none of the phone's own words (`safe`); the screen gets `text`.
+          if (!played.handoff) return played.ok ? { result: 'playing', shown: played.text } : { result: `failed: ${played.safe ?? played.text}`, shown: played.text }
           // Any other app: the person's own words go to Mini's own session, as ask_claude does, with one fixed line in front.
           const original = typeof words === 'string' ? words.trim() : ''
           if (original === '') return { result: "failed: I didn't catch what to hand over. Say it again." }

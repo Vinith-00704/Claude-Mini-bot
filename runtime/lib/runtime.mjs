@@ -19,6 +19,7 @@ import { Cards } from './cards.mjs'
 import { Commands } from './commands.mjs'
 import { Computer } from './computer.mjs'
 import { Focus, FOCUS_OFF, FOCUS_OVER } from './focus.mjs'
+import { createHubClient } from './hubclient.mjs'
 import { Music, MUSIC_ACTIONS, MUSIC_CONTROL_OFF } from './music.mjs'
 import { createGemini } from './gemini.mjs'
 import { createEnvKey } from './envkey.mjs'
@@ -208,7 +209,7 @@ const writeAtomic = async (file, text) => {
   await rename(temp, file)
 }
 
-export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.now, autostart = createAutostart({ dataDir }), keeperOptions = {}, startedByPc = false, platform = platformFor(), overlayKey: givenOverlayKey, phone, musicSpawn, spotifyOptions = {} }) => {
+export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.now, autostart = createAutostart({ dataDir }), keeperOptions = {}, startedByPc = false, platform = platformFor(), overlayKey: givenOverlayKey, phone, musicSpawn, spotifyOptions = {}, hubClient }) => {
   const token = newToken()
   // A second secret, handed only to the overlay process and never written to disk: the person's answers in the
   // bot (allow, skip, stop, take over) need it, so nothing that can read runtime.json can answer for them.
@@ -235,6 +236,22 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
   let liveTalk = null
   // An information card (a heads-up, the briefing) starts its time-out when it is first shown, which needs the bot on the screen.
   const cards = new Cards({ now, shown: () => overlay.isAttached })
+  /** The bot's notice that Mini Hub waits for the owner (a card with no Yes or No; Open Mini Hub starts its window). Its id. */
+  const openHubNotice = text => {
+    const id = randomBytes(4).toString('hex')
+    const found = findHubShell() !== null
+    void cards.ask({
+      kind: `hub-${id}`,
+      text: found ? text : `${text} Open it from the tray.`,
+      options: found ? [{ id: 'open', label: 'Open Mini Hub', primary: true }, { id: 'later', label: 'Later' }] : [{ id: 'ok', label: 'OK', primary: true }, { id: 'later', label: 'Later' }],
+      waitMs: NOTICE_WAIT_MS,
+    }).then(choice => {
+      if (choice !== 'open') return
+      const exe = findHubShell()
+      if (exe) openHubShell(exe)
+    })
+    return id
+  }
   // The calendar, read through the link kept in `secrets` (the one place the link lives).
   const calendar = new Calendar({ secrets, now })
   // The owner's voiceprint for voice ID, kept in `secrets` too; only counts and times are shown anywhere.
@@ -318,7 +335,24 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
         accountsBase: spotifyBase(process.env.MINI_BOT_SPOTIFY_ACCOUNTS, SPOTIFY_ACCOUNTS),
         ...spotifyOptions,
       })
-  const music = new Music({ config: () => config, trust, secrets, spotify, phone: platform.phone, ...(musicSpawn ? { spawnHelper: musicSpawn } : {}), now })
+  // The phone's music goes through Mini Hub (hubclient.mjs reads hub.json, MINI_HUB_HOME or AppData\MiniHub, and only ever talks to 127.0.0.1).
+  // `hubClient` is for practice runs (a fake). When the hub asks the owner for a yes, the bot's notice points them there.
+  const hub = platform.phone ? null : (hubClient ?? createHubClient())
+  const music = new Music({
+    config: () => config,
+    trust,
+    secrets,
+    spotify,
+    phone: platform.phone,
+    hub,
+    asking: () => {
+      const id = openHubNotice('Mini is waiting for your answer in Mini Hub.')
+      return () => cards.dismiss(`hub-${id}`)
+    },
+    isStopping: () => isStopping,
+    ...(musicSpawn ? { spawnHelper: musicSpawn } : {}),
+    now,
+  })
   computer = new Computer({ now, permissions, activity, config: () => config, isFull: () => trust.get('full'), isOverlayAttached: () => overlay.isAttached, log: logControl })
   keeper = new Keeper({
     dataDir,
@@ -1005,19 +1039,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     'POST /v1/notice': body => {
       if (typeof body.text !== 'string' || body.text.length < 1 || body.text.length > 200) throw fail(400, 'text is 1 to 200 characters')
       if (body.action !== 'open-hub') throw fail(400, 'action is open-hub')
-      const id = randomBytes(4).toString('hex')
-      const found = findHubShell() !== null
-      void cards.ask({
-        kind: `hub-${id}`,
-        text: found ? body.text : `${body.text} Open it from the tray.`,
-        options: found ? [{ id: 'open', label: 'Open Mini Hub', primary: true }, { id: 'later', label: 'Later' }] : [{ id: 'ok', label: 'OK', primary: true }, { id: 'later', label: 'Later' }],
-        waitMs: NOTICE_WAIT_MS,
-      }).then(choice => {
-        if (choice !== 'open') return
-        const exe = findHubShell()
-        if (exe) openHubShell(exe)
-      })
-      return { id }
+      return { id: openHubNotice(body.text) }
     },
     'POST /v1/notice/clear': body => {
       if (typeof body.id !== 'string' || !NOTICE_ID.test(body.id)) throw fail(400, 'id is 8 hex characters')
@@ -1076,19 +1098,19 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     'POST /v1/focus/stop': () => (focus.stop(), state()),
     // Music on this PC. What is playing is read while Show is on; the controls need Let Mini control music and the person's yes.
     'GET /v1/music/now': () => music.snapshot(),
-    'POST /v1/music/control': async body => {
+    'POST /v1/music/control': async (body, ctx) => {
       if (!MUSIC_ACTIONS.includes(body.action)) throw fail(400, 'action is play, pause, next or previous')
       if (body.device !== undefined && body.device !== 'pc' && body.device !== 'phone') throw fail(400, 'device is pc or phone')
       if (!music.controlAllowed) throw fail(403, MUSIC_CONTROL_OFF)
-      const done = await music.controlResult(body.action, { device: body.device })
+      const done = await music.controlResult(body.action, { device: body.device, signal: ctx.signal })
       return { text: done.text, ok: done.ok }
     },
-    'POST /v1/music/play': async body => {
+    'POST /v1/music/play': async (body, ctx) => {
       if (typeof body.query !== 'string' || body.query.trim() === '') throw fail(400, 'query is what to play')
       if (body.app !== undefined && typeof body.app !== 'string') throw fail(400, 'app is a name')
       if (body.device !== undefined && body.device !== 'pc' && body.device !== 'phone') throw fail(400, 'device is pc or phone')
       if (!music.controlAllowed) throw fail(403, MUSIC_CONTROL_OFF)
-      const played = await music.play({ query: body.query, app: body.app, device: body.device })
+      const played = await music.play({ query: body.query, app: body.app, device: body.device, signal: ctx.signal })
       // `handoff` (the app) says the request is for Mini's Claude session to carry out; Claude's own tool never does that handoff.
       return { text: played.text, ...(played.handoff ? { handoff: played.handoff } : {}), ...(played.ok ? { ok: true } : {}) }
     },
@@ -1262,7 +1284,12 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       if (platform.phone && isPcOnly(method, path)) return send(409, { error: 'That is not available on the phone.' })
       const route = routes[`${method} ${path}`]
       const body = method === 'GET' ? {} : await readJson(req, MAX_BODY_BY_ROUTE[`${method} ${path}`])
-      const ctx = { query: where.searchParams, overlayKey: String(req.headers['x-mini-bot-overlay'] ?? '') }
+      // `signal` ends when the caller hangs up before the answer is sent (a wait on the hub is then given up).
+      const gone = new AbortController()
+      res.once('close', () => {
+        if (!res.writableFinished) gone.abort()
+      })
+      const ctx = { query: where.searchParams, overlayKey: String(req.headers['x-mini-bot-overlay'] ?? ''), signal: gone.signal }
       const answer = await (route ? route(body, ctx) : permissionRoute(method, path, body))
       if (answer === undefined) return send(404, { error: 'no such route' })
       send(200, answer)

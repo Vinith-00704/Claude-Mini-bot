@@ -178,7 +178,8 @@ namespace MiniBot
                 string text = null;
                 try
                 {
-                    var answer = call.Post("/v1/music/control", new Dictionary<string, object> { { "action", send } });
+                    // The line is about the PC's player, so its buttons control the PC (never the phone, even when only the phone plays).
+                    var answer = call.Post("/v1/music/control", new Dictionary<string, object> { { "action", send }, { "device", "pc" } });
                     if (!Json.Bool(answer, "ok")) text = Json.Str(answer, "text");
                 }
                 catch (ApiException e) { text = e.Message; }
