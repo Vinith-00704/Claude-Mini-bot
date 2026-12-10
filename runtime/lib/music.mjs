@@ -15,6 +15,7 @@
 // one hub action. The phone decides what it may do; the hub's and the phone's own no's come back as one sentence.
 
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { HUB_DOWN } from './hubclient.mjs'
 
@@ -44,6 +45,10 @@ const MAX_ART_BYTES = 40 * 1024
 const ART_HASH = /^[0-9a-f]{16}$/u
 // What a JPEG starts with, in base64 (FF D8 FF).
 const JPEG_START = '/9j/'
+
+/** Whether `value` is a base64 JPEG of at most 40 KB (the same check for the PC's pictures and the phone's). */
+const isArt = value =>
+  typeof value === 'string' && value.startsWith(JPEG_START) && Math.floor((value.length * 3) / 4) <= MAX_ART_BYTES && /^[A-Za-z0-9+/]+={0,2}$/u.test(value)
 // The phone: asked every 30 seconds while it answers. A refusal or failure at the hub is a row in the hub's log each time, so after one
 // (a switch off, no phone, the phone asking its owner, any failure) the next ask comes only after 5 minutes, or at once when a music
 // setting or the music yes changes (`sync()`). Not finding the hub writes no row, and a phone that answers "needs access" is a quiet
@@ -115,6 +120,8 @@ export class Music {
   #lastApp = ''
   // The phone, as last read through the hub: its rows (only while it answers), why not, and the timer that asks again.
   #phoneRows = []
+  // The picture of the phone's playing row, by its id (a hash of the picture): { hash, base64 }, or null. Memory only, like the PC's.
+  #phoneArt = null
   #phoneState = 'off'
   #phoneNote = ''
   #phoneTimer = null
@@ -211,7 +218,7 @@ export class Music {
       now: shown
         ? [
             ...this.#sessions.map(({ id, ...rest }) => ({ ...rest, artId: this.#art.get(id)?.hash ?? null })),
-            ...this.#phoneRows.map(row => ({ ...row, can: { ...row.can }, artId: null })),
+            ...this.#phoneRows.map(row => ({ ...row, can: { ...row.can }, artId: row.artId ?? null })),
           ]
         : [],
       phone: shown ? this.#phoneState : 'off',
@@ -220,13 +227,14 @@ export class Music {
   }
 
   /**
-   * The small picture for an `artId` of the PC's rows, as `{ mime, base64 }`, or null: only while the person's Show switch and their yes
-   * to music are on, and only the one a player has now.
+   * The small picture for an `artId` of a row (the PC's players, or the phone's playing row), as `{ mime, base64 }`, or null: only while
+   * the person's Show switch and their yes to music are on, and only the one a player has now.
    */
   art(id) {
     if (typeof id !== 'string' || !ART_HASH.test(id)) return null
     if (!(this.#config().music.show === true && this.#trust.get('music') === true)) return null
     for (const entry of this.#art.values()) if (entry.hash === id) return { mime: 'image/jpeg', base64: entry.base64 }
+    if (this.#phoneArt !== null && this.#phoneArt.hash === id) return { mime: 'image/jpeg', base64: this.#phoneArt.base64 }
     return null
   }
 
@@ -253,6 +261,7 @@ export class Music {
     this.#phoneAbort = null
     this.#phoneBusy = false
     this.#phoneRows = []
+    this.#phoneArt = null
     this.#phoneState = 'off'
     this.#phoneNote = ''
   }
@@ -306,6 +315,8 @@ export class Music {
     this.#phoneState = state
     this.#phoneNote = state === 'ok' ? '' : clean(note, 200)
     this.#phoneRows = rows
+    // The picture goes with the rows it belongs to: any call here that is not the phone's fresh list drops it.
+    if (rows.length === 0) this.#phoneArt = null
   }
 
   /** Takes the phone's answer to `media_now` in; says how long to wait before asking again. */
@@ -326,21 +337,31 @@ export class Music {
       return PHONE_FAIL_MS
     }
     const rows = []
+    // The phone sends a picture for the playing row only (a base64 JPEG): kept like the PC's (40 KB, JPEG, in memory), named by a hash of it.
+    let phoneArt = null
     for (const item of answer.sessions.slice(0, MAX_SESSIONS)) {
       if (item === null || typeof item !== 'object') continue
       const can = item.can !== null && typeof item.can === 'object' ? item.can : {}
+      const status = ['playing', 'paused', 'stopped'].includes(item.status) ? item.status : 'stopped'
+      let artId = null
+      if (status === 'playing' && phoneArt === null && isArt(item.art)) {
+        phoneArt = { hash: createHash('sha256').update(item.art).digest('hex').slice(0, 16), base64: item.art }
+        artId = phoneArt.hash
+      }
       rows.push({
         device: 'phone',
         app: clean(item.app, 80) || 'Player',
         title: clean(item.title),
         artist: clean(item.artist),
-        status: ['playing', 'paused', 'stopped'].includes(item.status) ? item.status : 'stopped',
+        status,
         can: { play: can.play === true, pause: can.pause === true, next: can.next === true, previous: can.previous === true },
+        artId,
         // "The one Windows calls current" is the PC's; the bot's line and the controls follow the PC's player first.
         current: false,
       })
     }
     this.#setPhone('ok', '', rows)
+    this.#phoneArt = phoneArt
     return PHONE_POLL_MS
   }
 
@@ -533,7 +554,7 @@ export class Music {
       // or is not a JPEG is dropped; one the row already has under the same hash is kept; any other row has none.
       const hash = keeping && typeof item.artHash === 'string' && ART_HASH.test(item.artHash) ? item.artHash : null
       if (hash !== null) {
-        const sent = typeof item.art === 'string' && item.art.startsWith(JPEG_START) && Math.floor((item.art.length * 3) / 4) <= MAX_ART_BYTES && /^[A-Za-z0-9+/]+={0,2}$/u.test(item.art)
+        const sent = isArt(item.art)
         const known = this.#art.get(item.id)
         if (sent) art.set(item.id, { hash, base64: item.art })
         else if (known?.hash === hash) art.set(item.id, known)

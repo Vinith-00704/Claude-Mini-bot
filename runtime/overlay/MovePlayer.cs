@@ -292,6 +292,8 @@ namespace MiniBot
             if (falling) { Fall(now); return; }
             if (saying != null && now >= sayUntil) saying = null;
             if (walking) { Walk(now); return; }
+            // A walk that ended early leaves the crab "in the air": it falls to the taskbar rather than hovering with the card.
+            if (kind == "air") { StartFall(now); return; }
             if (!Carry(now)) return;
             if (pose != null && !EdgePose) { shelved = pose; pose = null; }
             if (move == null) return;
@@ -718,6 +720,7 @@ namespace MiniBot
             falling = true;
             walking = false;
             clip = null;
+            shelved = null;
             steps = null;
             move = null;
             tier = Tier.None;

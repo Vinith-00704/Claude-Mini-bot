@@ -537,6 +537,38 @@ async function serveStatus($: Engine, signal: AbortSignal): Promise<ToolAnswer> 
   return say.done(lines.join('\n'))
 }
 
+/**
+ * A picture never goes to Claude: the phone's music answers may carry an `art` (a small base64 JPEG for the owner's own screens), so
+ * every `art` field and every string that is a picture (a `data:image` source, or a long run of base64) is taken out, at any depth,
+ * before the answer is shown or marked as data.
+ */
+const LONG_BASE64 = /^[A-Za-z0-9+/=\s]{400,}$/
+export function withoutPictures(value: unknown): unknown {
+  if (typeof value === 'string') return /^\s*data:image\//i.test(value) || LONG_BASE64.test(value) ? '(picture left out)' : value
+  if (Array.isArray(value)) return value.map(withoutPictures)
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (key === 'art') continue
+      out[key] = withoutPictures(item)
+    }
+    return out
+  }
+  return value
+}
+
+/** The phone's answer arrives as a JSON text: read it as data when it is one, else keep the text (the text pass below still cleans it). */
+const parseOrText = (text: string): unknown => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+/** A last pass over the text: any `data:image` source or long run of base64 left anywhere (even in a text that was not JSON) goes too. */
+const withoutPictureText = (text: string): string =>
+  text.replace(/data:image\/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]*/gi, '(picture left out)').replace(/[A-Za-z0-9+/=]{400,}/g, '(picture left out)')
+
 /** hub_act: with no connector, what can be done now; with a connector and a name, that action, waiting for the owner if asked. */
 async function serveAct($: Engine, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
   const { connector, name, device } = args
@@ -570,10 +602,13 @@ async function serveAct($: Engine, args: Record<string, unknown>, signal: AbortS
 
   const done = await askHub($, 'POST', '/v1/actions', { connector, name, ...(device === undefined ? {} : { device }), ...(args.args === undefined ? {} : { args: args.args }) }, signal)
   if (!done.ok) return lost(done)
-  const json = done.data === undefined ? 'Done.' : JSON.stringify(done.data)
+  // The phone's music answers can carry a small picture for the owner's screens: it is taken out before Claude sees anything.
+  const isMedia = connector === 'android' && typeof name === 'string' && name.startsWith('media_')
+  const plain = done.data === undefined ? 'Done.' : JSON.stringify(isMedia ? withoutPictures(typeof done.data === 'string' ? parseOrText(done.data) : done.data) : done.data)
+  const json = isMedia ? withoutPictureText(plain) : plain
   const shown = json.length > MAX_ACT_CHARS ? `${json.slice(0, MAX_ACT_CHARS)}\n(Cut at 20,000 characters.)` : json
   // What a mail account gives back is other people's words, and so are the titles and artists a phone's music player gives back.
-  return connector === 'mail' || (connector === 'android' && typeof name === 'string' && name.startsWith('media_')) ? withUntrusted(shown) : say.done(shown)
+  return connector === 'mail' || isMedia ? withUntrusted(shown) : say.done(shown)
 }
 
 /** hub_log: Mini's own requests to the hub and how each went, newest first. */
