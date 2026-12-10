@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { GEMINI_SYSTEM, GEMINI_TOOLS } from './gemini.mjs'
+import { MUSIC_CONTROL_OFF, MUSIC_SHOW_OFF } from './music.mjs'
 import { MAX_PROMPT, SWITCH_ON_SESSION } from './prompts.mjs'
 import { parseDue } from './todos.mjs'
 
@@ -30,6 +31,22 @@ export const TALK_NEEDS_YES = 'Talk live needs your yes first.'
 const SHOWN = 'shown to the person'
 const DONE = 'done'
 const SENT = 'sent to Claude'
+// What is put in front of the person's own words when a song request goes to Mini's Claude session (the words follow it unchanged).
+export const MUSIC_HANDOFF = 'This is a music request. Use computer_start with the music app listed. '
+// The words that mean one music control, matched whole (trimmed, any case) and nothing else: "pause" but never "pause the timer".
+export const QUICK_WORDS = Object.freeze({
+  pause: 'pause',
+  'pause the music': 'pause',
+  play: 'play',
+  resume: 'play',
+  next: 'next',
+  'next song': 'next',
+  skip: 'next',
+  previous: 'previous',
+  'previous song': 'previous',
+  'go back': 'previous',
+})
+const MAX_MUSIC_LINES = 5
 // A few rounds of tools in one turn, then Gemini must answer.
 const MAX_ROUNDS = 4
 // The typed conversation Gemini remembers: the last few lines, forgotten after a quiet spell.
@@ -64,10 +81,10 @@ const failed = error => `failed: ${error?.status && typeof error.message === 'st
  * `gemini` (gemini.mjs); `prompts` (only its `size`); `activity`; `config()` the settings now; `quickChatOn()` the runtime's
  * one answer to whether Quick chat is on; `trust`; `isEnrolled()` whether a voiceprint is kept; the stores `todos`, `calendar`,
  * `focus`; `undo.last()` takes back the newest change ({ undone } or { refused }); `routines` `{ check, add }` (add notes it for
- * undo); `toClaude(prompt)` sends a prompt as the bot always has; `toMain(prompt)` queues it for Mini's own session alone;
+ * undo); `music` (music.mjs: `controlAllowed`, `snapshot()`, `controlResult()`, `play()`, `remember()`); `toClaude(prompt)` sends a prompt as the bot always has; `toMain(prompt)` queues it for Mini's own session alone;
  * `notify(text)` says one thing in the bot.
  */
-export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, trust, isEnrolled, todos, calendar, focus, undo, routines, toClaude, toMain, notify = () => {}, now = Date.now }) => {
+export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, trust, isEnrolled, todos, calendar, focus, undo, routines, music, toClaude, toMain, notify = () => {}, now = Date.now }) => {
   let history = []
   let heardAt = 0
   let chain = Promise.resolve()
@@ -98,8 +115,11 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
 
   const openTodos = () => todos.list().filter(t => t.doneAt === null)
 
+  /** An optional argument: left out, null and empty all mean "not said". */
+  const given = value => (value === undefined || value === null || value === '' ? undefined : value)
+
   /** Runs one of Gemini's tools. `{ result }` is all Gemini is told; `shown` goes to the person's screen alone. */
-  const runTool = async (name, args, { words, source, id }) => {
+  const runTool = async (name, args, { words, source, id, handed = false }) => {
     const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
     try {
       switch (name) {
@@ -163,6 +183,37 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
           const routine = routines.add(checked)
           return { result: DONE, shown: `Reminder set for ${routine.when}.` }
         }
+        case 'music_now': {
+          // Titles and artists are other people's words: they go to the person's screen and never into `result`.
+          if (!(music.snapshot().on && config().music.show === true && trust.get('music') === true)) return { result: `failed: ${MUSIC_SHOW_OFF}`, shown: MUSIC_SHOW_OFF }
+          const rows = music.snapshot().now.filter(row => row.status !== 'stopped').slice(0, MAX_MUSIC_LINES)
+          const lines = rows.map(row => `${row.status === 'playing' ? 'Playing now' : 'Paused'}: ${[row.title, row.artist].filter(Boolean).join(' – ') || 'Unknown song'} (${row.app})`)
+          return { result: SHOWN, shown: lines.length === 0 ? 'Nothing is playing.' : lines.join('\n') }
+        }
+        case 'music_control': {
+          if (!music.controlAllowed) return { result: `failed: ${MUSIC_CONTROL_OFF}`, shown: MUSIC_CONTROL_OFF }
+          const done = await music.controlResult(a.action, { device: given(a.device) })
+          // Gemini is told done, or a sentence that holds no title; the sentence for the person may hold one.
+          return done.ok ? { result: DONE, shown: done.text } : { result: `failed: ${done.safe}`, shown: done.text }
+        }
+        case 'music_play': {
+          if (!music.controlAllowed) return { result: `failed: ${MUSIC_CONTROL_OFF}`, shown: MUSIC_CONTROL_OFF }
+          const played = await music.play({ query: typeof a.query === 'string' ? a.query : '', app: typeof a.app === 'string' ? a.app : undefined, device: given(a.device) })
+          if (!played.handoff) return played.ok ? { result: 'playing', shown: played.text } : { result: `failed: ${played.text}`, shown: played.text }
+          // Any other app: the person's own words go to Mini's own session, as ask_claude does, with one fixed line in front.
+          const original = typeof words === 'string' ? words.trim() : ''
+          if (original === '') return { result: "failed: I didn't catch what to hand over. Say it again." }
+          if (handed) return { result: SENT }
+          let item
+          try {
+            item = toMain({ text: MUSIC_HANDOFF + original, source, ...(id ? { id } : {}) })
+          } catch (error) {
+            const why = error?.status && typeof error.message === 'string' ? error.message : "it didn't go through."
+            return { result: failed(error), handFailed: why }
+          }
+          music.remember(played.handoff)
+          return { result: SENT, promptId: item.id }
+        }
         case 'undo_last': {
           const outcome = await undo.last()
           if (outcome.refused) return { result: `failed: ${outcome.refused}`, shown: outcome.refused }
@@ -212,9 +263,10 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
         const results = []
         for (const call of said.calls) {
           // Handed over once: a second ask_claude in the same turn would send the same words twice.
-          const ran = call.name === 'ask_claude' && handed ? { result: SENT } : await runTool(call.name, call.args, { words: text, source: 'text', id })
-          if (call.name === 'ask_claude' && ran.result === SENT) handed = true
-          if (call.name === 'ask_claude' && ran.handFailed) handFailed = ran.handFailed
+          const ran = call.name === 'ask_claude' && handed ? { result: SENT } : await runTool(call.name, call.args, { words: text, source: 'text', id, handed })
+          // ask_claude, or music_play passing a song request on: the words are with Claude (or not) and are never sent twice.
+          if (ran.result === SENT) handed = true
+          if (ran.handFailed) handFailed = ran.handFailed
           if (call.name !== 'ask_claude') localRan = true
           if (ran.shown) shown.push(ran.shown)
           results.push({ functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response: { result: ran.result } } })
@@ -256,12 +308,51 @@ export const createRouter = ({ gemini, prompts, activity, config, quickChatOn, t
     }
   }
 
+  // ---- quick words ----
+
+  /**
+   * The control a message means when it is exactly one of the quick words, else null. Only when music may be controlled (the switch
+   * and the person's yes), never with attachments, and only for what the person typed in the box or said to "Hey Mini": what the
+   * bot writes for Claude itself never counts. (Voice ID guards Talk live alone; the "Hey Mini" listener has no speaker check.)
+   */
+  const quickWord = ({ text, attachments, source, claudeOnly }) => {
+    if (typeof text !== 'string' || text.length > 40) return null
+    if (attachments !== undefined && attachments !== null && !(Array.isArray(attachments) && attachments.length === 0)) return null
+    if (!(source === 'voice' || (source === 'text' && claudeOnly !== true))) return null
+    const phrase = text.trim().toLowerCase()
+    if (!Object.hasOwn(QUICK_WORDS, phrase)) return null
+    return music.controlAllowed ? QUICK_WORDS[phrase] : null
+  }
+
+  /** Does one quick word and says what happened, in the bot's own words, shown on the screen. */
+  const quickControl = async (id, action) => {
+    let sentence
+    let ok = false
+    try {
+      const done = await music.controlResult(action)
+      sentence = done.text
+      ok = done.ok
+    } catch (error) {
+      sentence = error?.status && typeof error.message === 'string' ? error.message : "That didn't work."
+    }
+    if (isShowing(id)) activity.set({ phase: ok ? 'completed' : 'error', id, source: 'bot', by: 'mini', preview: { text: sentence, isError: !ok } })
+    else notify(sentence)
+  }
+
   /**
    * A message from the bot's box (POST /v1/prompts). Answers at once with its id; Gemini's answer comes through `activity`.
    * A message for Claude is sent exactly as before, and its refusals (nothing connected, too long) come back as errors.
  * `claudeOnly: true` (the bot's own requests for Claude) skips Gemini whatever else holds.
    */
   const typed = async ({ text, attachments, source, claudeOnly } = {}) => {
+    const quick = quickWord({ text, attachments, source, claudeOnly })
+    if (quick !== null) {
+      // The exact words of a music control: done at once, with no AI and no hand-off. The answer comes through `activity`.
+      const id = randomUUID()
+      activity.set({ phase: 'sending', id, detail: 'Music', source: 'bot', preview: null, by: 'mini' })
+      void quickControl(id, quick).catch(() => {})
+      return { id, by: 'music' }
+    }
     if (!(await forGemini({ text, attachments, source, claudeOnly }))) {
       const item = toClaude({ text, source, attachments })
       return { id: item.id, by: 'claude' }

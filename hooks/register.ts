@@ -18,6 +18,7 @@ import { denyWithStatus } from './lib/outcome'
 import { HELPER_TOOLS, helperTool, serveHelper } from './lib/helpers'
 import { HUB_TOOLS, hubInstalled, hubTool, serveHub } from './lib/hub'
 import { runCommand } from './lib/commands'
+import { MUSIC_TOOLS, musicTool, serveMusic } from './lib/music'
 import { startRuntime, stopRuntime, syncConfig } from './lib/lifecycle'
 import { platformOf } from './lib/platform'
 import { isSharedTool, PHONE_DENY, PHONE_NO, PHONE_TOOLS, phoneTool, servePhone } from './lib/phone'
@@ -109,6 +110,15 @@ export const register: Register = on => {
         } catch {}
       }
     }
+    // The music tools (what is playing, play and pause, play a song): the PC's, and only in Mini's own session. Each call is
+    // refused outside it too (serveMusic), as the guard.
+    if ((await platformOf($)) === 'pc' && (await isMainSession($))) {
+      for (const tool of MUSIC_TOOLS) {
+        try {
+          await $.tool.register({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema as Record<string, unknown> })
+        } catch {}
+      }
+    }
     void resume($)
     $.clock.every(TICK_MS, () => tick($))
 
@@ -155,6 +165,12 @@ export const register: Register = on => {
       if (helper) {
         if ((await platformOf($)) !== 'pc') return denyWithStatus(PHONE_DENY)
         return await serveHelper($, helper, e as unknown as Record<string, unknown>, next.signal)
+      }
+      // And the music tools: what is playing and its controls live with the companion on the PC.
+      const music = musicTool(String(e.tool))
+      if (music) {
+        if ((await platformOf($)) !== 'pc') return denyWithStatus(PHONE_DENY)
+        return await serveMusic($, music, e as unknown as Record<string, unknown>, next.signal)
       }
       if ((await platformOf($)) === 'android') {
         // The phone's own tools go to the Mini app; the PC's tools that have no use here are not served.

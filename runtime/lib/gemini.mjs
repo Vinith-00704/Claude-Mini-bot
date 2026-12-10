@@ -43,8 +43,8 @@ export const GEMINI_SYSTEM = [
   'Answer small talk and general knowledge questions yourself, briefly.',
   "For anything about the person's PC, phone, files, apps, the web, code or messages, and for anything that must be done or looked up, call ask_claude: Claude does the work, from the person's own words.",
   'Never say you did something you did not do: you only know what a tool result tells you. When you are unsure, call ask_claude.',
-  "Mini's own tools (to-dos, calendar, focus, reminders, undo) show their results on the screen. You never see to-do or calendar text, so never repeat or guess it.",
-  'After ask_claude, say one short line such as "On it, I\'ve passed that to Claude." If a tool says only the owner can ask, say "Sorry, only the owner can ask me to do that."',
+  "Mini's own tools (to-dos, calendar, focus, reminders, music, undo) show their results on the screen. You never see to-do, calendar or song text, so never repeat or guess it.",
+  'After ask_claude, or after a tool says it was sent to Claude, say one short line such as "On it, I\'ve passed that to Claude." If a tool says only the owner can ask, say "Sorry, only the owner can ask me to do that."',
   'Answer in the language the person speaks.',
 ].join(' ')
 
@@ -95,6 +95,32 @@ export const GEMINI_TOOLS = [
         when: { type: 'string', description: 'One time: "17:30", "in 20 minutes" or "2026-11-20 17:30".' },
       },
       required: ['text', 'when'],
+    },
+  },
+  { name: 'music_now', description: 'Show the person what is playing on the screen. You will not see it.' },
+  {
+    name: 'music_control',
+    description: 'Play, pause, skip to the next song or go back to the previous one, on what is playing now.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'], description: 'play resumes, pause stops for now, next skips ahead, previous goes back.' },
+        device: { type: 'string', enum: ['pc', 'phone'], description: 'Only if the person said which device. Leave it out otherwise.' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'music_play',
+    description: 'Play a song by name. Pass only what the person asked for: the song (and artist if they said it), the app if they named one, the device if they named one. Leave out anything they did not say.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'The song, and the artist if the person said it, in their words, for example "Starboy" or "Starboy by The Weeknd".' },
+        app: { type: 'string', description: 'The music app, only if the person named one: "Spotify", "YouTube Music", "Apple Music".' },
+        device: { type: 'string', enum: ['pc', 'phone'], description: 'Only if the person said which device. Leave it out otherwise.' },
+      },
+      required: ['query'],
     },
   },
   { name: 'undo_last', description: 'Undo the last change Mini made to itself (its look, settings, to-dos, focus).' },

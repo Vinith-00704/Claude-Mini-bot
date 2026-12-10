@@ -17,6 +17,7 @@ const fail = (status, error) => Object.assign(new Error(error), { status })
 
 export const MUSIC_HELPER_FAILED = "Mini can't read the media list right now."
 export const MUSIC_CONTROL_OFF = "Music control is off. Switch on 'Let Mini control music' in Customize > Music."
+export const MUSIC_SHOW_OFF = "Showing what is playing is off. Switch on 'Show what is playing' in Customize > Music."
 export const MUSIC_ACTIONS = Object.freeze(['play', 'pause', 'next', 'previous'])
 
 // Three exits of the helper inside this long, and Mini stops trying until the person's settings change again.
@@ -63,6 +64,8 @@ export class Music {
   #listeners = new Set()
   #answers = []
   #phone
+  // The app the person last asked for through Mini: memory only, never saved.
+  #lastApp = ''
 
   /**
    * `config()` is the settings as they stand and `trust` the grants; `spawnHelper()` starts a helper (a practice run puts a fake one
@@ -115,6 +118,7 @@ export class Music {
     const shown = this.#config().music.show === true && this.#trust.get('music') === true
     return {
       on: this.#wanted,
+      show: shown,
       control: this.controlAllowed,
       failed: this.#failed,
       spotify: false,
@@ -130,6 +134,7 @@ export class Music {
     const child = this.#child
     this.#child = null
     this.#sessions = []
+    this.#lastApp = ''
     this.#version++
     for (const answer of this.#answers.splice(0)) answer('gone')
     this.#wake()
@@ -260,15 +265,24 @@ export class Music {
    * Plays, pauses or skips on the PC (or the phone, named) and says in one sentence what it did. `device` is the one the person
    * named; left out, it is the only one playing, else the PC. The phone is not connected to this yet.
    */
-  async control(action, { device } = {}) {
+  async control(action, options = {}) {
+    return (await this.controlResult(action, options)).text
+  }
+
+  /**
+   * The same as `control`, but says whether it worked and gives a `safe` sentence with no song title in it (for a caller that must
+   * not hand titles on, such as Gemini): `{ ok, text, safe }`.
+   */
+  async controlResult(action, { device } = {}) {
+    const no = (text, safe = text) => ({ ok: false, text, safe })
     if (!MUSIC_ACTIONS.includes(action)) throw fail(400, 'action is play, pause, next or previous')
     if (device !== undefined && device !== 'pc' && device !== 'phone') throw fail(400, 'device is pc or phone')
-    if (!this.controlAllowed) return MUSIC_CONTROL_OFF
-    if (device === 'phone') return "The phone isn't connected to Music yet."
-    if (!this.#child) return MUSIC_HELPER_FAILED
+    if (!this.controlAllowed) return no(MUSIC_CONTROL_OFF)
+    if (device === 'phone') return no("The phone isn't connected to Music yet.")
+    if (!this.#child) return no(MUSIC_HELPER_FAILED)
     const target = this.#target()
-    if (!target) return 'Nothing is playing.'
-    if (!target.can[action]) return `${target.app} can't do ${action}.`
+    if (!target) return no('Nothing is playing.')
+    if (!target.can[action]) return no(`${target.app} can't do ${action}.`)
 
     const before = { title: target.title, status: target.status }
     const child = this.#child
@@ -299,13 +313,13 @@ export class Music {
       clearTimeout(timer)
       const at = this.#answers.indexOf(resolver)
       if (at >= 0) this.#answers.splice(at, 1)
-      return MUSIC_HELPER_FAILED
+      return no(MUSIC_HELPER_FAILED)
     }
     const answer = await reply
     clearTimeout(timer)
-    if (answer === 'timeout' || answer === 'gone') return MUSIC_HELPER_FAILED
-    if (answer === 'none') return 'Nothing is playing.'
-    if (answer === 'unsupported') return `${target.app} can't do ${action}.`
+    if (answer === 'timeout' || answer === 'gone') return no(MUSIC_HELPER_FAILED)
+    if (answer === 'none') return no('Nothing is playing.')
+    if (answer === 'unsupported') return no(`${target.app} can't do ${action}.`)
 
     // The helper only writes a list that changed, so no new list in a moment means the player did not change.
     const now = () => this.#sessions.find(item => item.id === target.id) ?? null
@@ -317,30 +331,55 @@ export class Music {
     }[action]
     await this.#until(changed, SETTLE_WAIT_MS)
     // The helper went (or was replaced) while waiting: what the list now says is not about this control.
-    if (this.#child !== child) return MUSIC_HELPER_FAILED
+    if (this.#child !== child) return no(MUSIC_HELPER_FAILED)
     // Titles exist for anyone only while Show what's playing is on; otherwise a sentence names the app alone.
     const showTitles = this.#config().music.show === true
     const after = now()
     const name = showTitles ? target.title || target.app : target.app
     if (!changed()) {
-      if (action === 'play') return `I sent it, but ${target.app} still shows it paused.`
-      if (action === 'pause') return `I sent it, but ${target.app} still shows it playing.`
-      return showTitles ? `I sent it, but ${target.app} still shows ${name}.` : `I sent it, but ${target.app} still shows the same song.`
+      if (action === 'play') return no(`I sent it, but ${target.app} still shows it paused.`)
+      if (action === 'pause') return no(`I sent it, but ${target.app} still shows it playing.`)
+      return showTitles
+        ? no(`I sent it, but ${target.app} still shows ${name}.`, `I sent it, but ${target.app} still shows the same song.`)
+        : no(`I sent it, but ${target.app} still shows the same song.`)
     }
     const shown = showTitles ? (after ? after.title || after.app : name) : target.app
-    return {
+    const text = {
       play: `Playing ${shown}.`,
       pause: `Paused ${name}.`,
       next: showTitles ? `Skipped to ${shown}.` : `Skipped to the next song in ${target.app}.`,
       previous: showTitles ? `Went back to ${shown}.` : `Went back to the previous song in ${target.app}.`,
     }[action]
+    return { ok: true, text, safe: text }
   }
 
-  /** Playing a song by name: Task 5 builds it. */
+  /** Remembers the app the person asked for through Mini (in memory only, forgotten when music is switched off or the runtime ends). */
+  remember(app) {
+    const name = clean(app, 80)
+    if (name !== '') this.#lastApp = name
+  }
+
+  /**
+   * Playing a song by name: works out where the request goes and says so in `{ text, handoff? }`. The query is only ever a
+   * search string (cut to 100 characters, no control characters). The app is the one named, else the one Mini played in last,
+   * else the one playing now, else Spotify when it is connected, else Mini asks which. Spotify itself is Task 5; any other PC
+   * app comes back with `handoff: <app>`, and the caller passes the person's own words to Mini's Claude session.
+   */
   async play({ query, app, device } = {}) {
-    void query
-    void app
-    void device
-    return { text: "Playing by name isn't set up yet." }
+    if (device !== undefined && device !== 'pc' && device !== 'phone') throw fail(400, 'device is pc or phone')
+    if (!this.controlAllowed) return { text: MUSIC_CONTROL_OFF }
+    const wanted = clean(query, 100)
+    if (wanted === '') return { text: 'Say which song.' }
+    if (device === 'phone') return { text: "The phone isn't connected to Music yet." }
+    const playingNow = this.#sessions.find(item => item.status === 'playing' && item.current) ?? this.#sessions.find(item => item.status === 'playing')
+    const chosen = clean(app, 80) || this.#lastApp || playingNow?.app || (this.#spotifyConnected ? 'Spotify' : '')
+    if (chosen === '') return { text: 'Which app?' }
+    if (/^spotify\b/iu.test(chosen)) return { text: 'Connect Spotify in Customize > Music first.' }
+    return { text: 'Passing that to Claude.', handoff: chosen }
+  }
+
+  /** Whether Spotify is signed in. Task 5 makes this real; until then it is never. */
+  get #spotifyConnected() {
+    return false
   }
 }

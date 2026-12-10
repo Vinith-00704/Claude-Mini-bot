@@ -722,6 +722,7 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
     focus,
     undo: { last: () => undoLast() },
     routines: { check: body => routines.check(body), add: checked => added(routines.add(checked)) },
+    music,
     toClaude,
     toMain,
     notify: text => {
@@ -1065,7 +1066,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       if (!MUSIC_ACTIONS.includes(body.action)) throw fail(400, 'action is play, pause, next or previous')
       if (body.device !== undefined && body.device !== 'pc' && body.device !== 'phone') throw fail(400, 'device is pc or phone')
       if (!music.controlAllowed) throw fail(403, MUSIC_CONTROL_OFF)
-      return { text: await music.control(body.action, { device: body.device }) }
+      const done = await music.controlResult(body.action, { device: body.device })
+      return { text: done.text, ok: done.ok }
     },
     'POST /v1/music/play': async body => {
       if (typeof body.query !== 'string' || body.query.trim() === '') throw fail(400, 'query is what to play')
@@ -1073,7 +1075,8 @@ export const createRuntime = ({ dataDir, overlay, onExit = () => {}, now = Date.
       if (body.device !== undefined && body.device !== 'pc' && body.device !== 'phone') throw fail(400, 'device is pc or phone')
       if (!music.controlAllowed) throw fail(403, MUSIC_CONTROL_OFF)
       const played = await music.play({ query: body.query, app: body.app, device: body.device })
-      return { text: played.text }
+      // `handoff` (the app) says the request is for Mini's Claude session to carry out; Claude's own tool never does that handoff.
+      return { text: played.text, ...(played.handoff ? { handoff: played.handoff } : {}), ...(played.ok ? { ok: true } : {}) }
     },
     // The calendar: today's events and whether a link is kept (never the link). Setting or removing the link is the person's own
     // act in the bot, so those two answer to the overlay alone; each is noted for undo without the link (see undo.mjs).

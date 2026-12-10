@@ -43,7 +43,7 @@ export class Activity {
   /**
    * `preview` is `{ text, isError }` for a turn the bot started; `undefined` leaves it, `null` clears it.
    * `by` says who this report is about: 'claude' (every report from Claude Code, and the runtime's own) or 'gemini' (a Quick chat
-   * turn, set by the router alone). The preview carries who wrote it (`preview.by`): the report's `by`, unless the preview itself
+   * turn, set by the router alone) or 'mini' (a quick music word the bot answered itself: it touches neither side). The preview carries who wrote it (`preview.by`): the report's `by`, unless the preview itself
    * says 'gemini' (Gemini's line shown while a hand-off to Claude is on its way).
    * `partial` marks a reply still being written: it is shown as it grows, and nothing acts on it until the whole one comes.
    * `outcome` is how the last Mini tool went (one of OUTCOMES), or null; a report that leaves it out keeps it until a new
@@ -53,7 +53,7 @@ export class Activity {
   set({ phase, id = null, detail = '', source = 'claude', preview, outcome, by = 'claude' } = {}) {
     if (!PHASES.includes(phase)) throw fail(400, `phase is one of: ${PHASES.join(', ')}`)
     checkOutcome(outcome)
-    const who = by === 'gemini' ? 'gemini' : 'claude'
+    const who = by === 'gemini' ? 'gemini' : by === 'mini' ? 'mini' : 'claude'
     if (who === 'claude') {
       const wasBusy = BUSY.includes(this.#claude.phase)
       const ended = phase === 'completed' || phase === 'error' || (phase === 'idle' && wasBusy)
@@ -77,7 +77,7 @@ export class Activity {
         isError: preview.isError === true,
         id: this.#current.id,
         ...(preview.partial === true ? { partial: true } : {}),
-        by: preview.by === 'gemini' || who === 'gemini' ? 'gemini' : 'claude',
+        by: preview.by === 'gemini' || who === 'gemini' ? 'gemini' : who === 'mini' ? 'mini' : 'claude',
       }
     }
   }
