@@ -2451,7 +2451,7 @@ namespace MiniBot
             if (todoWindow != null && !todoWindow.IsDisposed && todoWindow.Visible) list.Add(todoWindow.Bounds);
             if (menu != null && !menu.IsDisposed && menu.Visible) list.Add(menu.Bounds);
             if (strip != null && !strip.IsDisposed && strip.Visible) list.Add(strip.Bounds);
-            if (musicCard != null && !musicCard.IsDisposed && musicCard.Visible) list.Add(musicCard.Bounds);
+            if (musicCard != null && !musicCard.IsDisposed && musicCard.Visible) list.Add(musicCard.ShownBounds);
             if (StatusPanelOpen && statusPanel.Visible) list.Add(statusPanel.Bounds);
             // Where the person is typing. (The pointer, grown by Ui.Px(80), is added by the stage for a new spot.)
             var caret = Places.Caret();
@@ -2469,14 +2469,17 @@ namespace MiniBot
             if (!bot.Visible) return Tier.None;
             bool question = Json.Str(Json.Obj(Json.Obj(st, "computer"), "question"), "id").Length > 0 || Json.Str(Json.Obj(st, "card"), "id").Length > 0;
             bool pointed = pointUntil > DateTime.UtcNow || walked || walkStart != DateTime.MinValue;
-            // The card the crab holds up: it does nothing of its own meanwhile.
-            if (bot.Listening || cardId != null || question || controlStatus != "off" || bot.Phase == "error" || pointed || CardUp()) return Tier.Blocked;
+            if (bot.Listening || cardId != null || question || controlStatus != "off" || bot.Phase == "error" || pointed) return Tier.Blocked;
             switch (bot.Phase)
             {
                 case "sending":
                 case "thinking": trigger = "thinking"; return Tier.Claude;
                 case "working": trigger = "working"; return Tier.Claude;
-                case "completed": trigger = "done"; return Tier.Claude;
+                case "completed":
+                    // Done while the crab holds the card: its done clip is skipped, and it is not sent home.
+                    if (CardUp()) break;
+                    trigger = "done";
+                    return Tier.Claude;
             }
             // Focus: no idle habits, no roaming and no reactions to the PC until it ends.
             return FocusQuiet() ? Tier.Blocked : Tier.Idle;
@@ -2521,7 +2524,7 @@ namespace MiniBot
         void TickMoves(bool draw)
         {
             if (player == null || bot == null || bot.IsDisposed || panel == null || panel.IsDisposed) return;
-            var now = DateTime.UtcNow;
+            var now = NowUtc();
             var profile = ActiveProfile();
             var play = Json.Obj(profile, "play");
             bool playOn = Json.Bool(play, "on", true);
@@ -2532,6 +2535,9 @@ namespace MiniBot
             c.PanelOpen = panel.Visible || bot.Meal != null;
             c.Dragging = bot.IsDragging;
             c.Locked = isLocked;
+            // The card the crab holds up: it stands where it is and does nothing of its own meanwhile (the listening, working and
+            // question poses above still win, and the card is put away for them in PlaceMusicCard).
+            c.Hold = CardUp();
             c.IsClawd = !look.IsCustom && (look.Avatar == "clawd" || look.Avatar == "custom");
             // The screen and the battery are looked at only while a move could run at all.
             if (playOn && !look.Reduced && bot.Visible)

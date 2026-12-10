@@ -100,7 +100,7 @@ namespace MiniBot
             if (panel.Visible) avoid.Add(panel.Bounds);
             if (bubble != null && !bubble.IsDisposed && bubble.Visible) avoid.Add(bubble.Bounds);
             if (strip != null && !strip.IsDisposed && strip.Visible) avoid.Add(strip.Bounds);
-            if (musicCard != null && !musicCard.IsDisposed && musicCard.Visible) avoid.Add(musicCard.Bounds);
+            if (musicCard != null && !musicCard.IsDisposed && musicCard.Visible) avoid.Add(musicCard.ShownBounds);
             if (preview != null && !preview.IsDisposed && preview.Visible) avoid.Add(preview.Bounds);
             if (StatusPanelOpen && statusPanel.Visible) avoid.Add(statusPanel.Bounds);
             if (menu != null && !menu.IsDisposed && menu.Visible) avoid.Add(menu.Bounds);
@@ -109,25 +109,58 @@ namespace MiniBot
 
         // ---- the music card (Mini Music) ----
 
-        /// <summary>The card's states: away, rising into place, held up, and being put away.</summary>
-        enum CardState { Hidden, Rising, Held, Tucking }
+        /// <summary>
+        /// The card's states: away, rising into place, held up (the crab sways, and sings while the song plays), swapped for the card of
+        /// a new song, and being put away.
+        /// </summary>
+        enum CardState { Hidden, Rising, Held, Swapping, Tucking }
 
         /// <summary>How long a card stays up after a song starts or changes, and after a button on it was used, in the default mode.</summary>
         const double CardHoldSeconds = 10;
         /// <summary>How long it takes to come up, and to be put away again.</summary>
         const double CardRiseSeconds = 0.4, CardTuckSeconds = 0.5;
+        /// <summary>
+        /// A swap in four parts, 1.2 s in all: the old card drops behind the crab, the crab reaches back for the new one, the new card is
+        /// pulled up into place, and the crab hops as it lands.
+        /// </summary>
+        const double SwapDropSeconds = 0.4, SwapReachSeconds = 0.3, SwapPullSeconds = 0.4, SwapLandSeconds = 0.1;
+        const double SwapSeconds = SwapDropSeconds + SwapReachSeconds + SwapPullSeconds + SwapLandSeconds;
+
+        /// <summary>
+        /// The sway while it holds the card, one step in a quarter of a second: a cell to the right, back, a cell to the left, back (a
+        /// whole turn in 1.6 s); while it sings the sway is bigger and a little faster. The card does not sway: it is placed from the
+        /// crab's window, and only the crab is drawn leaning.
+        /// </summary>
+        static readonly int[] SwayHold = { 0, 1, 0, -1 };
+        static readonly int[] SwaySing = { 0, 1, 2, 1, 0, -1, -2, -1 };
+        const double SwayHoldStep = 0.4, SwaySingStep = 0.22;
+        /// <summary>The singing mouth, one beat in 0.14 s: 1 open, 0 closed, with short pauses where it stays shut.</summary>
+        static readonly int[] SingBeats = { 1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0 };
+        const double SingBeat = 0.14;
 
         CardState cardState = CardState.Hidden;
         DateTime cardSince = DateTime.MinValue;       // when the state began
+        DateTime cardBorn = DateTime.MinValue;        // when the card began to come up (the blink keeps time from it)
         DateTime cardHoldUntil = DateTime.MinValue;   // when the card is put away ("change"); "always" keeps pushing it on
         DateTime cardRowGoneAt = DateTime.MinValue;   // "always": since when no song has been playing or paused
         bool cardOwed;                                // a song started or changed while the card could not show: it shows once when it can
         string cardKey = "";                          // the title and artist of the song seen last
         string cardPlay = "none";                     // and whether it plays, is paused, or there is none
-        Dictionary<string, object> cardRow;           // the row on the card now
+        Dictionary<string, object> cardRow;           // the row of the song now (kept after it ends, for the card going away)
+        Dictionary<string, object> cardDrawn;         // the row the card showed at the last look, and its picture
+        Image cardDrawnArt;
         Image cardArt;                                // the picture on the card: one only, in memory only, never saved
         string cardArtId = "", cardArtAsked = "";     // the picture's id on the card, and the last id asked for
         readonly List<Image> cardArtRetired = new List<Image>();
+        // A swap: the card that goes behind the crab (its row and a copy of its picture, while it is still seen), and when it began.
+        DateTime swapSince = DateTime.MinValue;
+        double swapFrom;                              // how far behind the crab the card was when the swap began (0 in its place)
+        Dictionary<string, object> swapOldRow;
+        Image swapOldArt;
+        /// <summary>The bot's clock for the card and the moves: null is the real one. A seam for checking the actions without a screen or a wait.</summary>
+        internal Func<DateTime> Clock = null;
+
+        DateTime NowUtc() { return Clock != null ? Clock() : DateTime.UtcNow; }
 
         /// <summary>The card is up, coming up or going (the crab holds it, and does nothing of its own meanwhile).</summary>
         bool CardUp() { return cardState != CardState.Hidden; }
@@ -157,6 +190,8 @@ namespace MiniBot
             return rows;
         }
 
+        int CellPx() { return Math.Max(1, Painter.BodyPx(look.Size) / 24); }
+
         /// <summary>
         /// The crab as drawn: its art, with its hat and one cell to hop into. The card sits over this and never on it.
         /// </summary>
@@ -172,11 +207,12 @@ namespace MiniBot
         /// Every frame: the card the crab holds above its head, with the song of this PC on it. Whether it is up follows the setting "Hold
         /// the card": when a song starts or changes it comes up for about 10 seconds ("change", the default), or it stays while a session
         /// is there ("always"; it is put away 10 seconds after the last one ends). It needs Show what's playing and the person's yes, and
-        /// is gone at once while the bot is hidden, asleep or away from home, busy (see CardBusy) or showing computer control.
+        /// is gone at once while the bot is hidden, asleep (or in another held pose of the edge, until that ends), falling, busy (see
+        /// CardBusy) or showing computer control. A song that changes while it is up is swapped for (see Swapping).
         /// </summary>
         void PlaceMusicCard()
         {
-            var now = DateTime.UtcNow;
+            var now = NowUtc();
             var music = Json.Obj(st, "music");
             bool wanted = Json.Bool(music, "show") && !Json.Bool(music, "failed");
             string mode = Json.Str(Json.Obj(Json.Obj(st, "config"), "music"), "cardHold", "change");
@@ -200,8 +236,9 @@ namespace MiniBot
             if (wanted && row != null) WantCardArt(Json.Str(row, "artId"));
             else if (cardArtId.Length > 0 || cardArt != null || cardArtAsked.Length > 0) ForgetCardArt();
 
-            bool asleep = player.Pose != null && player.Pose.Held == "nap";
-            bool free = wanted && bot.Visible && !asleep && !player.IsAway && !CardBusy();
+            // Free to show: the crab stands or walks about (it then stops where it is), but a pose of the edge it holds (sitting, hanging,
+            // peeking, napping) is let end first, and a fall too.
+            bool free = wanted && bot.Visible && !player.EdgePose && !player.Falling && !CardBusy();
             // Hold the card for its 10 seconds again: a new song while it is up (the swap comes with the crab's own actions).
             if (trigger && !always)
             {
@@ -226,6 +263,7 @@ namespace MiniBot
                         cardOwed = false;
                         cardState = CardState.Rising;
                         cardSince = now;
+                        cardBorn = now;
                         cardHoldUntil = now.AddSeconds(CardHoldSeconds);
                     }
                     break;
@@ -240,13 +278,39 @@ namespace MiniBot
                     }
                     else if (row == null) cardHoldUntil = now;
                     if (now >= cardHoldUntil) { cardState = CardState.Tucking; cardSince = now; }
+                    // The song changed under the held card: the old one goes behind the crab and a new one is pulled up (never with
+                    // motion reduced: the card then just shows the new song).
+                    else if (trigger && row != null && !look.Reduced) StartSwap(now, 0);
+                    break;
+                case CardState.Swapping:
+                    {
+                        double s = (now - swapSince).TotalSeconds;
+                        // Another song while the new card comes up: it is swapped again at once, from where it is (the first old card is
+                        // long gone behind the crab by then). Sooner than that nothing needs doing: the new card is the newest song anyway.
+                        if (trigger && row != null && s >= SwapDropSeconds + SwapReachSeconds)
+                        {
+                            StartSwap(now, CardSlide(now));
+                            s = 0;
+                        }
+                        if (s >= SwapSeconds) { cardState = CardState.Held; cardSince = now; DropSwap(); }
+                    }
                     break;
                 case CardState.Tucking:
                     if ((now - cardSince).TotalSeconds >= CardTuckSeconds) { HideCard(); return; }
                     break;
             }
             if (cardState == CardState.Hidden) { FlushRetiredArt(); return; }
+
+            // What the card shows: the song, or, while the old card of a swap is still seen going down, that one.
             var shown = row ?? cardRow;
+            Image shownArt = null;
+            bool oldCard = cardState == CardState.Swapping && swapOldRow != null && (now - swapSince).TotalSeconds < SwapDropSeconds;
+            if (oldCard)
+            {
+                shown = swapOldRow;
+                shownArt = swapOldArt;
+            }
+            else if (shown != null && cardArtId.Length > 0 && cardArtId == Json.Str(shown, "artId")) shownArt = cardArt;
             if (shown == null) { HideCard(); return; }
 
             if (musicCard == null || musicCard.IsDisposed)
@@ -256,25 +320,83 @@ namespace MiniBot
             }
             var screen = Screen.FromRectangle(bot.Bounds);
             var safe = Rectangle.Intersect(screen.WorkingArea, Rectangle.Inflate(screen.Bounds, -Ui.Px(10), -Ui.Px(10)));
+            // Above the crab the card slides in and out from behind it; beside it, or with motion reduced, it fades.
+            double t = (now - cardSince).TotalSeconds;
             double fade = 1;
-            if (!look.Reduced)
-            {
-                double t = (now - cardSince).TotalSeconds;
-                if (cardState == CardState.Rising) fade = Math.Min(1, t / CardRiseSeconds);
-                else if (cardState == CardState.Tucking) fade = Math.Max(0, 1 - t / CardTuckSeconds);
-            }
-            else if (cardState == CardState.Tucking) fade = 0;
-            cardRow = shown;
-            musicCard.Fade(fade);
+            if (look.Reduced) { if (cardState == CardState.Tucking) fade = 0; }
+            else if (cardState == CardState.Rising) fade = Math.Min(1, t / CardRiseSeconds);
+            else if (cardState == CardState.Tucking) fade = Math.Max(0, 1 - t / CardTuckSeconds);
+            musicCard.Motion(look.Reduced ? 0 : CardSlide(now), !look.Reduced, fade);
+            // The crab's raised claw is what the card rests on: its lower edge on the claw's top (not for other looks, which have no claw
+            // to show, nor with motion reduced, when the crab does not raise it).
+            bool claw = !look.Reduced && !look.IsCustom && (look.Avatar == "clawd" || look.Avatar == "custom");
+            musicCard.Claw(claw ? (int?)(ArtBounds().Top + Clawd.CardClawRow(look) * CellPx()) : null);
             // No room anywhere for it: the card is not up (and the crab is free to do its own things).
-            if (!musicCard.Show(shown, cardArtId.Length > 0 && cardArtId == Json.Str(shown, "artId") ? cardArt : null, Json.Bool(music, "control"), CrabRect(), safe, helperPalette))
+            if (!musicCard.Show(shown, shownArt, Json.Bool(music, "control"), CrabRect(), safe, helperPalette))
             {
                 HideCard();
                 return;
             }
+            cardDrawn = shown;
+            cardDrawnArt = shownArt;
             // A picture that was replaced is let go of only now that the card draws the new one.
             FlushRetiredArt();
         }
+
+        /// <summary>
+        /// The swap begins (or begins again): the card now on show is the old one, which goes down from `from` (how far behind the crab
+        /// it is already, 0 when in place), and its picture is copied, so the new one's arriving does not change it while it drops.
+        /// </summary>
+        void StartSwap(DateTime now, double from)
+        {
+            DropSwap();
+            swapOldRow = cardDrawn ?? cardRow;
+            swapOldArt = null;
+            // The picture the card drew last time, copied: the new song's picture arriving must not change it while it drops.
+            if (cardDrawnArt != null)
+            {
+                try { swapOldArt = new Bitmap(cardDrawnArt); }
+                catch (Exception) { swapOldArt = null; }
+            }
+            swapFrom = from;
+            swapSince = now;
+            cardState = CardState.Swapping;
+            cardSince = now;
+        }
+
+        /// <summary>The old card of a swap, and its picture, let go of.</summary>
+        void DropSwap()
+        {
+            swapOldRow = null;
+            if (swapOldArt != null) { swapOldArt.Dispose(); swapOldArt = null; }
+        }
+
+        /// <summary>
+        /// How far down behind the crab the card is, 0 (in its place) to 1 (wholly behind it): coming up, going back, or in the swap
+        /// (down while the old card drops, out of sight while the crab reaches back, up again as the new card is pulled up).
+        /// </summary>
+        double CardSlide(DateTime now)
+        {
+            double t = (now - cardSince).TotalSeconds;
+            switch (cardState)
+            {
+                case CardState.Rising: return 1 - EaseOut(t / CardRiseSeconds);
+                case CardState.Tucking: return EaseIn(t / CardTuckSeconds);
+                case CardState.Swapping:
+                    {
+                        double s = (now - swapSince).TotalSeconds;
+                        if (s < SwapDropSeconds) return swapFrom + (1 - swapFrom) * EaseIn(s / SwapDropSeconds);
+                        if (s < SwapDropSeconds + SwapReachSeconds) return 1;
+                        if (s < SwapDropSeconds + SwapReachSeconds + SwapPullSeconds) return 1 - EaseOut((s - SwapDropSeconds - SwapReachSeconds) / SwapPullSeconds);
+                        return 0;
+                    }
+            }
+            return 0;
+        }
+
+        static double EaseOut(double x) { x = Math.Max(0, Math.Min(1, x)); return 1 - (1 - x) * (1 - x) * (1 - x); }
+
+        static double EaseIn(double x) { x = Math.Max(0, Math.Min(1, x)); return x * x; }
 
         void FlushRetiredArt()
         {
@@ -286,26 +408,70 @@ namespace MiniBot
         void HideCard()
         {
             cardState = CardState.Hidden;
-            cardSince = DateTime.UtcNow;
+            cardSince = NowUtc();
+            cardDrawn = null;
+            cardDrawnArt = null;
             if (musicCard != null && !musicCard.IsDisposed) musicCard.Hide();
+            DropSwap();
             FlushRetiredArt();
         }
 
         /// <summary>
-        /// The crab's pose while it holds the card up: the right arm up (the crab's own "one-up") and one hop as the card lands. A look that
-        /// is not the crab only hops and leans. Null when the card is not above its head (down, beside it, or motion is reduced).
+        /// The crab's pose while it holds the card: the right arm up (the crab's own "one-up"), one hop as the card lands, and then
+        /// it sways, blinks, and while the song plays sings (the mic in the left hand, the mouth opening and closing); paused, it holds
+        /// the card quietly. In a swap its arms come down, it leans away with its eyes on the card's side, reaches back, and pulls the
+        /// new card up. A look that is not the crab only hops and leans. Null when the card is not above its head (down, beside it, put
+        /// away more than half, or motion is reduced).
         /// </summary>
         PoseOverride CardPose()
         {
             if (cardState == CardState.Hidden || look.Reduced || musicCard == null || musicCard.IsDisposed || !musicCard.Visible || !musicCard.Raised) return null;
-            double t = (DateTime.UtcNow - cardSince).TotalSeconds;
+            var now = NowUtc();
+            double t = (now - cardSince).TotalSeconds;
             // Put away: the arm comes down at the half of it.
             if (cardState == CardState.Tucking && t > CardTuckSeconds / 2) return null;
             bool crab = !look.IsCustom && (look.Avatar == "clawd" || look.Avatar == "custom");
+            double s = (now - swapSince).TotalSeconds;
+            bool reaching = cardState == CardState.Swapping && s < SwapDropSeconds + SwapReachSeconds;
+            bool landing = cardState == CardState.Swapping && s >= SwapDropSeconds + SwapReachSeconds + SwapPullSeconds;
             var pose = new PoseOverride();
-            if (crab) pose.Arms = "one-up";
-            else pose.Lean = 1;
-            if (cardState == CardState.Rising && t >= CardRiseSeconds * 0.5) pose.Lift = 1;
+            if (!crab)
+            {
+                pose.Lean = reaching ? -1 : 1;
+                if ((cardState == CardState.Rising && t >= CardRiseSeconds * 0.6) || landing) pose.Lift = 1;
+                return pose;
+            }
+            pose.Card = true;
+            pose.Arms = "one-up";
+            switch (cardState)
+            {
+                case CardState.Rising:
+                    if (t >= CardRiseSeconds * 0.6) pose.Lift = 1;
+                    break;
+                case CardState.Held:
+                    pose.Eyes = (now - cardBorn).TotalSeconds % 3.4 < 0.15 ? "closed" : "open";
+                    if (cardPlay == "playing")
+                    {
+                        pose.LeftUp = true;
+                        pose.Mic = true;
+                        pose.Lean = SwaySing[(int)(t / SwaySingStep) % SwaySing.Length];
+                        pose.Mouth = SingBeats[(int)(t / SingBeat) % SingBeats.Length];
+                    }
+                    else pose.Lean = SwayHold[(int)(t / SwayHoldStep) % SwayHold.Length];
+                    break;
+                case CardState.Swapping:
+                    if (reaching)
+                    {
+                        // Both arms swung back behind it, the body dipping, leaning away from the card's side (the deeper for the
+                        // reach), eyes on that side.
+                        pose.Arms = "down";
+                        pose.Reach = true;
+                        pose.Lean = s < SwapDropSeconds ? -1 : -2;
+                        pose.Eyes = "right";
+                    }
+                    else if (landing) pose.Lift = 1;
+                    break;
+            }
             return pose;
         }
 
@@ -378,7 +544,7 @@ namespace MiniBot
             var music = Json.Obj(st, "music");
             if (!Json.Bool(music, "control")) return;
             // A button used keeps the card up for another 10 seconds.
-            if (cardState == CardState.Held || cardState == CardState.Rising) cardHoldUntil = DateTime.UtcNow.AddSeconds(CardHoldSeconds);
+            if (cardState == CardState.Held || cardState == CardState.Rising || cardState == CardState.Swapping) cardHoldUntil = NowUtc().AddSeconds(CardHoldSeconds);
             var shown = cardRow ?? MusicCard.Pick(Json.Arr(music, "now"), true);
             string send = action == "playpause" ? (shown != null && Json.Str(shown, "status") == "playing" ? "pause" : "play") : action;
             if (musicApi == null) musicApi = api.Patient(8);
@@ -572,6 +738,7 @@ namespace MiniBot
             if (focusBadge != null && !focusBadge.IsDisposed) focusBadge.Dispose();
             if (musicCard != null && !musicCard.IsDisposed) musicCard.Dispose();
             if (cardArt != null) cardArt.Dispose();
+            DropSwap();
             foreach (var old in cardArtRetired) old.Dispose();
             cardArtRetired.Clear();
         }

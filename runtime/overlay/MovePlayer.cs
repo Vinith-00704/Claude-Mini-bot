@@ -9,6 +9,10 @@
 //   Reaction  something the PC reported (fed through PlayReaction)
 //   Idle      a habit picked at random among those switched on, as often as "How often" says
 //
+// While the crab holds the music card (PlayContext.Hold) none of these starts: a walk that is on its way ends (the crab then stands
+// on a surface, never in the air), the steps after it and the timers wait, and a window it stands on still carries it. A held pose of the edge (sit, hang, peek, nap)
+// is not interrupted: the card waits for it (EdgePose). Something higher than a habit (above) still sends it home, as ever.
+//
 // Something higher starting stops what plays and the bot jumps home (no walk). Nothing runs at all with reduced
 // motion, Play around off, a full-screen window in front, the session locked, a drag on the bot, or in the first 60 s;
 // idle habits only pause while the prompt panel is open or the battery is low (a reaction then plays at home).
@@ -32,6 +36,8 @@ namespace MiniBot
         public Tier Wanted = Tier.Idle;
         public string ClaudeTrigger;   // thinking, working or done, while Wanted is Claude
         public bool PanelOpen, Dragging, Reduced, PlayOn = true, Locked, FullScreen, LowBattery, IsClawd = true;
+        /// <summary>The crab holds the music card: it stands where it is (a walk and the timers wait), and nothing of its own starts.</summary>
+        public bool Hold;
         public string Often = "sometimes";
     }
 
@@ -73,6 +79,7 @@ namespace MiniBot
         IntPtr on = IntPtr.Zero;
         string kind = "home";
         int drop;   // cells below the edge, for a held pose
+        bool edgePeek;   // looking in from the screen's edge (a pose of its own, with no `Held` name)
 
         // Walking and falling.
         bool walking;
@@ -89,6 +96,7 @@ namespace MiniBot
         DateTime fallStart;
 
         PoseOverride pose;
+        PoseOverride shelved;   // the pose a move was in when the music card took over, put back when it lets go
         string saying;
         DateTime sayUntil;
 
@@ -115,6 +123,19 @@ namespace MiniBot
         /// <summary>The pose to draw, or null for the standard pose of the state.</summary>
         public PoseOverride Pose { get { return pose; } }
 
+        /// <summary>It is falling (its window went): nothing is held while it does.</summary>
+        public bool Falling { get { return falling; } }
+
+        /// <summary>A pose of the edge is held (sit, hang, peek, nap, or looking in from the screen's edge): the music card waits until it ends.</summary>
+        public bool EdgePose
+        {
+            get
+            {
+                if (pose == null) return false;
+                return pose.Held == "sit" || pose.Held == "hang" || pose.Held == "peek" || pose.Held == "nap" || edgePeek;
+            }
+        }
+
         /// <summary>Where the bot's window should be, or null for home.</summary>
         public Point? Location
         {
@@ -137,7 +158,7 @@ namespace MiniBot
         /// </summary>
         public bool CanTakeReaction(PlayContext c, DateTime now)
         {
-            if (c == null || preview != null || waiting != null || falling || tier == Tier.Reaction) return false;
+            if (c == null || preview != null || waiting != null || falling || tier == Tier.Reaction || c.Hold) return false;
             return !Quiet(c, now) && c.Wanted != Tier.Claude;
         }
 
@@ -174,6 +195,7 @@ namespace MiniBot
 
         public void Tick(DateTime now, PlayContext c, List<MoveDef> moves)
         {
+            var before = lastNow;
             lastNow = now;
             context = c ?? new PlayContext();
             c = context;
@@ -221,6 +243,14 @@ namespace MiniBot
             // Claude finished: the next idle habit waits a whole span, not the moment the turn ends.
             if (tier == Tier.Claude) { Stop(); claudeTrigger = null; nextIdle = DateTime.MinValue; }
 
+            // The crab holds the music card: it stays where it is, and what it was doing waits.
+            if (c.Hold) { Stand(now, now - before); return; }
+            if (shelved != null)
+            {
+                if (pose == null && move != null) pose = shelved;
+                shelved = null;
+            }
+
             bool pauseIdle = c.PanelOpen || c.LowBattery;
             if (waiting != null && tier != Tier.Reaction && !falling)
             {
@@ -247,6 +277,28 @@ namespace MiniBot
                 }
             }
             Run(now);
+        }
+
+        /// <summary>
+        /// One tick of holding the music card: a walk that is on its way goes on to its end (the card follows the crab every frame; the
+        /// crab then stands on a surface, not in the air), the steps after it and every wait and clip stand still, a window it stands on
+        /// still carries it, and no habit or reaction starts. A bubble runs out at its own time. It is not sent home. The pose a move
+        /// was in (a wave, a clip's frame) is put away meanwhile, so it cannot show frozen when the card does not draw the crab's pose.
+        /// </summary>
+        void Stand(DateTime now, TimeSpan waited)
+        {
+            if (waited < TimeSpan.Zero) waited = TimeSpan.Zero;
+            nextIdle = DateTime.MinValue;   // a whole span passes after the card before the next habit, as after a card is answered
+            if (falling) { Fall(now); return; }
+            if (saying != null && now >= sayUntil) saying = null;
+            if (walking) { Walk(now); return; }
+            if (!Carry(now)) return;
+            if (pose != null && !EdgePose) { shelved = pose; pose = null; }
+            if (move == null) return;
+            stepEnds = stepEnds + waited;
+            if (clipNext != DateTime.MinValue) clipNext = clipNext + waited;
+            if (recheckAt != DateTime.MinValue) recheckAt = recheckAt + waited;
+            if (waiting != null) waitingSince = waitingSince + waited;
         }
 
         /// <summary>Nothing plays at all: something higher blocks it, the person said so, or the bot has only just started.</summary>
@@ -276,6 +328,7 @@ namespace MiniBot
             steps = null;
             tier = Tier.None;
             clip = null;
+            shelved = null;
             walking = false;
             falling = false;
             at = null;
@@ -283,6 +336,7 @@ namespace MiniBot
             kind = "home";
             drop = 0;
             pose = null;
+            edgePeek = false;
             saying = null;
         }
 
@@ -303,26 +357,7 @@ namespace MiniBot
         {
             if (saying != null && now >= sayUntil) saying = null;
             if (falling) { Fall(now); return; }
-
-            // Standing on a window: it carries Mini when it moves, and drops it when it goes.
-            if (kind == "window" && on != IntPtr.Zero && at.HasValue && !walking)
-            {
-                if (!stage.StillThere(on)) { StartFall(now); return; }
-                var moved = stage.Follow(on, at.Value);
-                if (moved.HasValue && moved.Value != at.Value)
-                {
-                    // Carried somewhere it must not be (the strip of the access badge, off the work area, onto another
-                    // screen): it does not go there, but falls from where it was to the taskbar, or, when that is not
-                    // below it, is home at once.
-                    bool canFall;
-                    if (!stage.StillClear(new Rectangle(moved.Value.X, moved.Value.Y + drop * Cell, Bot.Width, Bot.Height), on, true, out canFall))
-                    {
-                        if (canFall) StartFall(now); else Stop();
-                        return;
-                    }
-                    at = moved;
-                }
-            }
+            if (!Carry(now)) return;
             if (move == null) return;
 
             for (int guard = 0; guard < 32; guard++)
@@ -351,11 +386,40 @@ namespace MiniBot
             }
         }
 
+        /// <summary>
+        /// Standing on a window: it carries Mini when it moves, and drops it when it goes. False when it fell or was sent home
+        /// (there is nothing more to do this tick).
+        /// </summary>
+        bool Carry(DateTime now)
+        {
+            if (kind == "window" && on != IntPtr.Zero && at.HasValue && !walking)
+            {
+                if (!stage.StillThere(on)) { StartFall(now); return false; }
+                var moved = stage.Follow(on, at.Value);
+                if (moved.HasValue && moved.Value != at.Value)
+                {
+                    // Carried somewhere it must not be (the strip of the access badge, off the work area, onto another
+                    // screen): it does not go there, but falls from where it was to the taskbar, or, when that is not
+                    // below it, is home at once.
+                    bool canFall;
+                    if (!stage.StillClear(new Rectangle(moved.Value.X, moved.Value.Y + drop * Cell, Bot.Width, Bot.Height), on, true, out canFall))
+                    {
+                        if (canFall) StartFall(now); else Stop();
+                        return false;
+                    }
+                    at = moved;
+                }
+            }
+            return true;
+        }
+
         void Next()
         {
             index++;
             stepBegun = false;
             pose = null;
+            shelved = null;
+            edgePeek = false;
             drop = 0;
         }
 
@@ -372,6 +436,8 @@ namespace MiniBot
             tier = Tier.None;
             clip = null;
             pose = null;
+            shelved = null;
+            edgePeek = false;
             drop = 0;
         }
 
@@ -429,6 +495,7 @@ namespace MiniBot
                             {
                                 // At the screen's edge the screen hides half of it already: it looks in.
                                 pose = new PoseOverride { Eyes = lastWay < 0 ? "right" : "left", Arms = "one-up" };
+                                edgePeek = true;
                                 stepEnds = now.AddMilliseconds(Held(step));
                                 return true;
                             }
@@ -581,7 +648,7 @@ namespace MiniBot
             on = IntPtr.Zero;
             kind = "home";
             drop = 0;
-            if (pose != null && (pose.Held == "sit" || pose.Held == "hang" || pose.Held == "peek")) { pose = null; stepEnds = now; }
+            if (pose != null && (pose.Held == "sit" || pose.Held == "hang" || pose.Held == "peek")) { pose = null; edgePeek = false; stepEnds = now; }
         }
 
         // ---- walking and falling ----

@@ -7,6 +7,10 @@
 // centred above the crab (the lower edge a few pixels over the crab's top, or its hat), moved sideways only to stay on screen; where
 // there is no room above, it sits beside the crab and `Raised` is false (the crab then holds nothing up). It never covers the crab.
 //
+// It comes up from behind the crab and goes back behind it: `Motion` sets how far down it is (0 in its place, 1 wholly behind), the
+// window moves down by that much of its height, and the part of it at or below the crab's top (the line given to `Show`) is cut away,
+// so it only ever shows above the crab and slides in and out of that line. Beside the crab, or with reduced motion, it fades instead.
+//
 // What the card is about, and when it shows, is decided by the bot (AppHelpers.cs): this window only draws one row of `music.now`.
 
 using System;
@@ -31,6 +35,12 @@ namespace MiniBot
         readonly Font titleFont = Ui.Sans(10f, FontStyle.Bold);
         readonly Font artistFont = Ui.Sans(9f);
         readonly GlyphButton prev, toggle, next;
+        Region shape;                  // the card's own outline; the window's region is this, cut at the crab's top while it slides
+        double slide, fade = 1;        // how far behind the crab it is (0 to 1), and how see-through it is (beside the crab and reduced motion)
+        bool slides;                   // the slide counts (a card above the crab, motion not reduced)
+        int clipLine = int.MaxValue;   // screen y from which the card is not drawn
+        int clipped = -1;              // the visible height last given to the window's region
+        int? clawTop;                  // screen y of the top of the claw that holds the card up: the card rests on it (null: above the crab with a gap)
         Palette pal = Ui.PaletteFor("dark", "claude");
         string title = "", artist = "";
         bool playing, control;
@@ -48,7 +58,7 @@ namespace MiniBot
             toggle = new GlyphButton(this, "playpause") { AccessibleName = "Pause" };
             next = new GlyphButton(this, "next") { AccessibleName = "Next song" };
             Controls.AddRange(new Control[] { prev, toggle, next });
-            Disposed += delegate { titleFont.Dispose(); artistFont.Dispose(); };
+            Disposed += delegate { titleFont.Dispose(); artistFont.Dispose(); if (shape != null) shape.Dispose(); };
             // Kept out of every picture the bot or Claude takes of the screen, as the bubble and the PC status strip are.
             HandleCreated += delegate { Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); };
         }
@@ -140,6 +150,32 @@ namespace MiniBot
             return new[] { a, t, s, prev.Bounds, toggle.Bounds, next.Bounds };
         }
 
+        /// <summary>
+        /// How the card moves on its next `Show`: `slideAmount` 0 in its place to 1 wholly behind the crab, used when `slideIt` (the card
+        /// is above the crab and motion is not reduced); otherwise it stays in place and only `fadeAmount` (0 to 1) is used.
+        /// </summary>
+        public void Motion(double slideAmount, bool slideIt, double fadeAmount)
+        {
+            slide = Math.Max(0.0, Math.Min(1.0, slideAmount));
+            slides = slideIt;
+            fade = Math.Max(0.0, Math.Min(1.0, fadeAmount));
+        }
+
+        /// <summary>
+        /// Where the claw that holds the card is, for the next `Show`: the card's lower edge rests on `top` (a screen y) with no gap, and
+        /// it slides in and out of that line. Null (the default) puts the card above the crab with a small gap. It is the crab's to
+        /// say; the card still never goes over `bot`.
+        /// </summary>
+        public void Claw(int? top) { clawTop = top; }
+
+        /// <summary>The part of the card that shows now (its bounds less what is behind the crab).</summary>
+        public Rectangle ShownBounds
+        {
+            get { return Rectangle.Intersect(Bounds, new Rectangle(Left, Top, Width, VisibleHeight())); }
+        }
+
+        int VisibleHeight() { return clipLine == int.MaxValue ? Height : Math.Max(0, Math.Min(Height, clipLine - Top)); }
+
         Rectangle ArtRect() { return new Rectangle(Ui.Px(Pad), Ui.Px(Pad), Ui.Px(ArtSide), Ui.Px(ArtSide)); }
 
         int TextX() { return Ui.Px(Pad + ArtSide + TextGap); }
@@ -187,13 +223,24 @@ namespace MiniBot
             var size = SizeOnScreen();
             Rectangle where;
             bool raised;
-            if (!Where(bot, work, size, TopStrip(), out where, out raised))
+            if (!Where(bot, work, size, TopStrip(), clawTop, out where, out raised))
             {
                 Hide();
                 return false;
             }
             Raised = raised;
-            if (Bounds != where) Bounds = where;
+            // Coming up or going: lower by its own height (and the gap), behind the line at the crab's top.
+            var placed = where;
+            bool sliding = raised && slides;
+            if (sliding && slide > 0) placed.Y += (int)Math.Round(slide * (where.Height + Ui.Px(Gap)));
+            clipLine = sliding ? (raised && clawTop.HasValue ? clawTop.Value : bot.Top) : int.MaxValue;
+            // The part that shows after the move: when it gets smaller (going down behind the crab) the window is cut first and moved
+            // after, so that it never shows more than it should for any part of a frame; when it grows, moved first.
+            int visibleAfter = clipLine == int.MaxValue ? placed.Height : Math.Max(0, Math.Min(placed.Height, clipLine - placed.Y));
+            if (visibleAfter < clipped) ApplyClip(visibleAfter);
+            if (Bounds != placed) Bounds = placed;
+            ApplyClip(VisibleHeight());
+            Fade(sliding ? 1.0 : fade);
 
             string key = title + "|" + artist + "|" + playing + "|" + controls + "|" + prev.Enabled + toggle.Enabled + next.Enabled + "|"
                 + p.Card.ToArgb() + p.Fg.ToArgb() + p.Accent.ToArgb() + "|" + (art == null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(art));
@@ -211,6 +258,20 @@ namespace MiniBot
             return true;
         }
 
+        /// <summary>Cuts the window at the clip line: only the card's outline above it is drawn (and clicked).</summary>
+        void ApplyClip(int visible)
+        {
+            if (shape == null) return;
+            if (visible == clipped) return;
+            clipped = visible;
+            var next = shape.Clone();
+            if (visible <= 0) next.MakeEmpty();
+            else if (visible < Height) next.Intersect(new Rectangle(0, 0, Width, visible));
+            var old = Region;
+            Region = next;
+            if (old != null) old.Dispose();
+        }
+
         /// <summary>The strip at the top of the main screen where the access badge, the listening mark and the live ring show.</summary>
         public static Rectangle TopStrip()
         {
@@ -224,9 +285,16 @@ namespace MiniBot
         /// </summary>
         public static bool Where(Rectangle bot, Rectangle work, Size size, Rectangle strip, out Rectangle where, out bool raised)
         {
+            return Where(bot, work, size, strip, null, out where, out raised);
+        }
+
+        /// <summary>The same, with the card's lower edge on `rest` (a screen y, at or above the crab's top) instead of a gap over the crab.</summary>
+        public static bool Where(Rectangle bot, Rectangle work, Size size, Rectangle strip, int? rest, out Rectangle where, out bool raised)
+        {
             int gap = Ui.Px(Gap);
             int left = Math.Max(work.Left, Math.Min(bot.Left + (bot.Width - size.Width) / 2, work.Right - size.Width));
-            var above = new Rectangle(left, bot.Top - gap - size.Height, size.Width, size.Height);
+            int bottom = rest.HasValue ? Math.Min(rest.Value, bot.Top) : bot.Top - gap;
+            var above = new Rectangle(left, bottom - size.Height, size.Width, size.Height);
             // The strip at the top of the main screen is kept clear: a card that would reach into it goes beside the crab.
             if (above.Top >= work.Top && size.Width <= work.Width && !above.IntersectsWith(strip))
             {
@@ -341,9 +409,11 @@ namespace MiniBot
             base.OnResize(e);
             // Only the card and its shadow are drawn: the corners outside them show what is behind.
             int sh = Ui.ShadowButton;
-            var old = Region;
-            Region = Shapes.CardRegion(new Rectangle(0, 0, Math.Max(1, Width - Ui.Px(sh)), Math.Max(1, Height - Ui.Px(sh))), sh);
+            var old = shape;
+            shape = Shapes.CardRegion(new Rectangle(0, 0, Math.Max(1, Width - Ui.Px(sh)), Math.Max(1, Height - Ui.Px(sh))), sh);
             if (old != null) old.Dispose();
+            clipped = -1;
+            ApplyClip(VisibleHeight());
             Invalidate();
         }
 

@@ -50,6 +50,12 @@ namespace MiniBot
     /// cells to the side, -2 to 2), which move every cell, add-ons included. `Held` names a held pose (sit, hang, peek,
     /// nap, wave) or is null; Clawd draws each from its own parts (Clawd.cs). For a bot with its own pixel art,
     /// `Picture` is one picture of a clip in its grid, and `Walking` shows its working picture as it goes.
+    ///
+    /// The last five are for the music card only and are drawn by Clawd on this PC only (never by a move: the moves, teach and
+    /// design_move know none of them, and the phone's crab does not draw them): `Card` says the right claw holds the card up (the
+    /// arm is drawn long, up to the card; what is worn on that hand is not drawn meanwhile), `LeftUp` raises the left arm, `Mic`
+    /// puts the mic in that hand, `Mouth` is -1 for no mouth drawn (the usual), 0 for a closed one and 1 for an open one, and
+    /// `Reach` swings both arms back behind it with a dip (reaching for the next card).
     /// </summary>
     public class PoseOverride
     {
@@ -58,6 +64,8 @@ namespace MiniBot
         public string Held;
         public string[] Picture;
         public bool Walking;
+        public bool Card, LeftUp, Mic, Reach;
+        public int Mouth = -1;
     }
 
     public static class Painter
