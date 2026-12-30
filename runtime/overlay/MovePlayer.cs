@@ -17,7 +17,17 @@
 // motion, Play around off, a full-screen window in front, the session locked, a drag on the bot, or in the first 60 s;
 // idle habits only pause while the prompt panel is open or the battery is low (a reaction then plays at home).
 //
-// A move cannot do anything. The player only says where the bot's own window goes (Location), which pose it holds
+// On the desktop Mini has a cushion (Mover, AppSeat.cs), and home is where the cushion is:
+//
+//   a walk to the taskbar or a window's top is a trip: it takes the cushion, and that place is home from then on; a `home` step
+//   does nothing there. A walk to the pointer or the screen's edge is an errand: the cushion stays, and `home` flies back to it.
+//   What is higher in the order never sends it anywhere: a trip under way is finished quickly.
+//   In every tier the cushion rides the window it stands on, falls to the taskbar when that goes, and is taken back to the place
+//   the person chose when it has been in the way for 2 s (Ground).
+//
+// Without a Mover (the preview in Customize) it walks by itself and home stays where it is, as described above.
+//
+// A move cannot do anything. The player only says where the bot's own window goes (Location, or through its Mover), which pose it holds
 // (Pose) and what its bubble says (Saying). It reads the windows' rectangles through its stage, and the pointer's
 // place; it has no way to the keyboard, the mouse buttons, files, programs, the screen's pixels or Claude.
 
@@ -38,11 +48,37 @@ namespace MiniBot
         public bool PanelOpen, Dragging, Reduced, PlayOn = true, Locked, FullScreen, LowBattery, IsClawd = true;
         /// <summary>The crab holds the music card: it stands where it is (a walk and the timers wait), and nothing of its own starts.</summary>
         public bool Hold;
+        /// <summary>It dozes, with nobody at the PC: no habit starts.</summary>
+        public bool Asleep;
         public string Often = "sometimes";
+    }
+
+    /// <summary>Moves Mini's cushion, and Mini with or without it. Points are the top left of MovePlayer.Bot at the place.</summary>
+    public interface IMover
+    {
+        /// <summary>A trip with the cushion: that place is home from now on.</summary>
+        void Take(Point to);
+        /// <summary>Goes there without the cushion, until Return.</summary>
+        void Errand(Point to);
+        void Return();
+        /// <summary>What the cushion stood on is gone: it falls there, with Mini on it.</summary>
+        void Drop(Point to);
+        /// <summary>The window the cushion stands on moved, so that it stands there now.</summary>
+        void Ride(Point to);
+        /// <summary>The trip under way is finished quickly.</summary>
+        void Hurry();
+        /// <summary>The cushion is taken back to the place the person chose.</summary>
+        void GoToChosen();
+        /// <summary>What was asked last is not finished.</summary>
+        bool Busy { get; }
+        /// <summary>Mini took the cushion to where it is; the person did not put it there.</summary>
+        bool Guest { get; }
     }
 
     public class MovePlayer
     {
+        /// <summary>What moves the cushion, or null where there is none.</summary>
+        public IMover Mover;
         readonly IStage stage;
         readonly Random random = new Random();
 
@@ -95,6 +131,10 @@ namespace MiniBot
         int fallTo;
         DateTime fallStart;
 
+        // With a Mover.
+        bool errand;                               // out without the cushion (its way there and back included)
+        DateTime inWaySince = DateTime.MinValue, lookAgainAt = DateTime.MinValue;
+
         PoseOverride pose;
         PoseOverride shelved;   // the pose a move was in when the music card took over, put back when it lets go
         string saying;
@@ -118,7 +158,22 @@ namespace MiniBot
         public MovePlayer(IStage stage) { this.stage = stage; }
 
         /// <summary>Anywhere but home (on its way out or back included).</summary>
-        public bool IsAway { get { return at.HasValue || walking || falling; } }
+        public bool IsAway { get { return at.HasValue || walking || falling || errand; } }
+
+        /// <summary>Out without its cushion.</summary>
+        public bool OnErrand { get { return errand; } }
+
+        /// <summary>A move is playing.</summary>
+        public bool Playing { get { return move != null; } }
+
+        /// <summary>The person put the cushion somewhere, or it was taken back to where they had: it stands on no window.</summary>
+        public void SeatMoved()
+        {
+            on = IntPtr.Zero;
+            kind = "home";
+            falling = false;
+            inWaySince = DateTime.MinValue;
+        }
 
         /// <summary>The pose to draw, or null for the standard pose of the state.</summary>
         public PoseOverride Pose { get { return pose; } }
@@ -183,7 +238,7 @@ namespace MiniBot
             previewAgain = DateTime.MinValue;
         }
 
-        /// <summary>Whatever plays stops, and the bot is home in the standard pose at once.</summary>
+        /// <summary>Whatever plays stops, and the bot is home in the standard pose at once (with a Mover: on its way there).</summary>
         public void GoHomeNow()
         {
             preview = null;
@@ -201,6 +256,12 @@ namespace MiniBot
             c = context;
             if (born == DateTime.MinValue) born = now;
             if (waiting != null && (now - waitingSince).TotalMinutes > 10) waiting = null;
+
+            if (Mover != null && preview == null)
+            {
+                Ground(now, c);
+                if (falling) return;
+            }
 
             if (preview != null)
             {
@@ -251,7 +312,7 @@ namespace MiniBot
                 shelved = null;
             }
 
-            bool pauseIdle = c.PanelOpen || c.LowBattery;
+            bool pauseIdle = c.PanelOpen || c.LowBattery || c.Asleep;
             if (waiting != null && tier != Tier.Reaction && !falling)
             {
                 var next = waiting;
@@ -259,7 +320,7 @@ namespace MiniBot
                 Stop();
                 Begin(next, Tier.Reaction, waitingReading, now);
             }
-            if (tier == Tier.Idle && pauseIdle) { Stop(); nextIdle = DateTime.MinValue; }
+            if (tier == Tier.Idle && pauseIdle && !c.Asleep) { Stop(); nextIdle = DateTime.MinValue; }
             if (tier == Tier.Reaction && pauseIdle && IsAway && !falling) SnapHome(now);
             if (move == null && !walking && !falling)
             {
@@ -331,11 +392,17 @@ namespace MiniBot
             tier = Tier.None;
             clip = null;
             shelved = null;
+            if (Mover == null)
+            {
+                falling = false;
+                on = IntPtr.Zero;
+                kind = "home";
+            }
+            else if (errand) Mover.Return();
+            else if (walking) Mover.Hurry();   // it is home where it puts the cushion down
+            errand = false;
             walking = false;
-            falling = false;
             at = null;
-            on = IntPtr.Zero;
-            kind = "home";
             drop = 0;
             pose = null;
             edgePeek = false;
@@ -361,6 +428,8 @@ namespace MiniBot
             if (falling) { Fall(now); return; }
             if (!Carry(now)) return;
             if (move == null) return;
+            // Still on its way back from something else: the next step waits until it sits.
+            if (Mover != null && !walking && Mover.Busy) return;
 
             for (int guard = 0; guard < 32; guard++)
             {
@@ -394,6 +463,7 @@ namespace MiniBot
         /// </summary>
         bool Carry(DateTime now)
         {
+            if (Mover != null) return true;   // Ground has seen to it
             if (kind == "window" && on != IntPtr.Zero && at.HasValue && !walking)
             {
                 if (!stage.StillThere(on)) { StartFall(now); return false; }
@@ -413,6 +483,45 @@ namespace MiniBot
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// What the cushion stands on, looked after in every tier: it rides a window that moves, falls when the window is gone, and
+        /// is taken back to where the person had it when it has been in the way for 2 s.
+        /// </summary>
+        void Ground(DateTime now, PlayContext c)
+        {
+            if (c.Dragging) return;
+            if (falling)
+            {
+                if (Mover.Busy) return;
+                falling = false;
+                pose = null;
+                kind = "taskbar";
+                var gone = WindowGone;
+                if (gone != null) gone("window-gone");
+                return;
+            }
+            if (kind == "window" && on != IntPtr.Zero)
+            {
+                if (!stage.StillThere(on))
+                {
+                    if (!Mover.Busy || errand) StartFall(now);
+                    return;
+                }
+                var moved = stage.Follow(on, stage.Home);
+                if (moved.HasValue && moved.Value != stage.Home) Mover.Ride(moved.Value);
+            }
+            if (!Mover.Guest || Mover.Busy) { inWaySince = DateTime.MinValue; return; }
+            if (now < lookAgainAt) return;
+            lookAgainAt = now.AddMilliseconds(400);
+            if (!stage.InTheWay(new Rectangle(stage.Home, Bot), kind == "window" ? on : IntPtr.Zero)) { inWaySince = DateTime.MinValue; return; }
+            if (inWaySince == DateTime.MinValue) inWaySince = now;
+            else if ((now - inWaySince).TotalSeconds >= 2)
+            {
+                Stop();
+                Mover.GoToChosen();
+            }
         }
 
         void Next()
@@ -460,7 +569,7 @@ namespace MiniBot
                         string place = step.Do == "home" ? "home" : step.To ?? "";
                         if (place == "home")
                         {
-                            if (!IsAway) return false;
+                            if (Mover != null ? !errand : !IsAway) return false;
                             StartWalk(stage.Home, IntPtr.Zero, "home", now);
                             return true;
                         }
@@ -489,11 +598,11 @@ namespace MiniBot
                             // A bot that is not Clawd: sit and wave are its resting picture, nap its blink picture.
                             if (step.Do == "hang" || step.Do == "peek") return false;
                         }
-                        else if (step.Do == "sit") { if (kind != "window" && kind != "taskbar") return false; cells = Clawd.SitDrop; }
-                        else if (step.Do == "hang") { if (kind != "window") return false; cells = Clawd.HangDrop; }
+                        else if (step.Do == "sit") { if (Mover == null && kind != "window" && kind != "taskbar") return false; cells = Clawd.SitDrop; }
+                        else if (step.Do == "hang") { if (kind != "window" || errand) return false; cells = Clawd.HangDrop; }
                         else if (step.Do == "peek")
                         {
-                            if (kind == "edge")
+                            if (Mover != null ? errand : kind == "edge")
                             {
                                 // At the screen's edge the screen hides half of it already: it looks in.
                                 pose = new PoseOverride { Eyes = lastWay < 0 ? "right" : "left", Arms = "one-up" };
@@ -501,9 +610,11 @@ namespace MiniBot
                                 stepEnds = now.AddMilliseconds(Held(step));
                                 return true;
                             }
-                            if (kind != "window" && kind != "taskbar") return false;
+                            if (Mover == null && kind != "window" && kind != "taskbar") return false;
                             cells = Clawd.PeekDrop;
                         }
+                        // On its cushion it sits, and looks out from behind it: only hanging goes below the edge.
+                        if (Mover != null && step.Do != "hang") cells = 0;
                         if (cells > 0)
                         {
                             var p = Here;
@@ -564,13 +675,14 @@ namespace MiniBot
                     if (now >= stepEnds) return false;
                     // A held pose away from home is looked at again every 300 ms: the place the person types (or a
                     // window in front) arriving under it ends it.
-                    if (at.HasValue && pose != null && pose.Held != null && now >= recheckAt)
+                    if ((at.HasValue || Mover != null && drop > 0) && pose != null && pose.Held != null && now >= recheckAt)
                     {
                         recheckAt = now.AddMilliseconds(300);
                         bool canFall;
                         // Not the work area: the pose has not moved since it began, and may rightly hang below the taskbar's
                         // edge (sit, peek) or stand half off the screen's edge.
-                        if (!stage.StillClear(new Rectangle(Location.Value, Bot), on, false, out canFall)) return false;
+                        var held = new Point(Here.X, Here.Y + drop * Cell);
+                        if (!stage.StillClear(new Rectangle(held, Bot), on, false, out canFall)) return false;
                     }
                     return true;
             }
@@ -645,10 +757,18 @@ namespace MiniBot
         /// <summary>The prompt panel opened (or the battery ran low) during a reaction away from home: it goes on at home.</summary>
         void SnapHome(DateTime now)
         {
+            if (Mover != null)
+            {
+                if (errand) Mover.Return(); else if (walking) Mover.Hurry();
+                errand = false;
+            }
+            else
+            {
+                on = IntPtr.Zero;
+                kind = "home";
+            }
             walking = false;
             at = null;
-            on = IntPtr.Zero;
-            kind = "home";
             drop = 0;
             if (pose != null && (pose.Held == "sit" || pose.Held == "hang" || pose.Held == "peek")) { pose = null; edgePeek = false; stepEnds = now; }
         }
@@ -657,6 +777,7 @@ namespace MiniBot
 
         void StartWalk(Point to, IntPtr target, string toKind, DateTime now)
         {
+            if (Mover != null) { StartTrip(to, target, toKind, now); return; }
             walkFrom = Here;
             walkTo = to;
             walkOn = target;
@@ -672,9 +793,46 @@ namespace MiniBot
             drop = 0;
         }
 
+        /// <summary>The same with a cushion: taken along to the taskbar and to a window, left behind for anything else and once an errand has begun.</summary>
+        void StartTrip(Point to, IntPtr target, string toKind, DateTime now)
+        {
+            walkFrom = Here;
+            walkTo = to;
+            walkKind = toKind;
+            walkStart = now;
+            walking = true;
+            if (toKind == "home") { Mover.Return(); return; }
+            if (errand || toKind != "window" && toKind != "taskbar")
+            {
+                errand = true;
+                at = to;
+                Mover.Errand(to);
+                return;
+            }
+            on = target;
+            kind = toKind;
+            Mover.Take(to);
+        }
+
+        bool Trip()
+        {
+            int way = walkTo.X > walkFrom.X ? 1 : walkTo.X < walkFrom.X ? -1 : 0;
+            lastWay = way;
+            if (Mover.Busy)
+            {
+                pose = new PoseOverride { Walking = true, Eyes = way > 0 ? "right" : way < 0 ? "left" : "open" };
+                return true;
+            }
+            walking = false;
+            pose = null;
+            if (walkKind == "home") { errand = false; at = null; }
+            return false;
+        }
+
         bool Walk(DateTime now)
         {
             if (!walking) return false;
+            if (Mover != null) return Trip();
             // The window it is going to moves on: the walk ends where it is now; it goes away: the walk ends here.
             if (walkOn != IntPtr.Zero)
             {
@@ -711,6 +869,19 @@ namespace MiniBot
 
         void StartFall(DateTime now)
         {
+            if (Mover != null)
+            {
+                Stop();
+                IntPtr nothing;
+                var floor = stage.Find("floor", Bot, out nothing);
+                on = IntPtr.Zero;
+                kind = "taskbar";
+                if (!floor.HasValue || floor.Value.Y <= stage.Home.Y) return;
+                falling = true;
+                pose = new PoseOverride { Arms = "up", Eyes = "closed" };
+                Mover.Drop(floor.Value);
+                return;
+            }
             // From where it is drawn now: hanging or sitting below the edge included.
             fallFrom = Location ?? stage.Home;
             IntPtr none;
@@ -732,6 +903,7 @@ namespace MiniBot
 
         void Fall(DateTime now)
         {
+            if (Mover != null) return;   // Ground sees it land
             // Straight down, quicker and quicker, from where it was to the taskbar.
             double s = (now - fallStart).TotalSeconds;
             int y = fallFrom.Y + (int)(0.5 * 420.0 * Cell * s * s);

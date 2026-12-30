@@ -18,6 +18,7 @@ The bot is pixel art on a **cell grid**, drawn by the Windows overlay (`runtime/
 | Something worn or held all the time (hat, glasses, flag) | **Add-on** | `shared/wardrobe.mjs` `ADDONS` (slot head, eyes, neck, hand, feet; `at` from the part) |
 | A pose driven by a feature's state (holding a card, singing) | **`PoseOverride` from code** | `runtime/overlay/Painter.cs` `PoseOverride`, set on `look.Override` each tick (see `AppHelpers.cs`) |
 | A part or prop the crab doesn't have (mouth, mic, left-arm-only raise) | **New drawing in Clawd** | `runtime/overlay/Clawd.cs` `Draw` + a field on `PoseOverride` |
+| How it flies, is thrown, carries its cushion, lands, or how the cushion gives | **Seat model** | `runtime/overlay/Seat.cs` (no window in it), drawn by `SeatArt.cs` and, for the crab in the air, `Clawd.DrawInFlight`; mouse, saved place and frames in `AppSeat.cs` |
 | A whole new held pose (like sit/hang/peek) | **MovePlayer** | `runtime/overlay/MovePlayer.cs` + `Clawd.PoseFor` `Held` cases |
 
 A person asking Mini at run time for a move uses `design_move` (the `mini-bot:design-bot` skill), not code. This skill is for changing the repository.

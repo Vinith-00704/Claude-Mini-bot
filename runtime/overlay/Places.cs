@@ -45,6 +45,8 @@ namespace MiniBot
         /// the taskbar's edge or half off the screen's edge). `canFall` says whether the taskbar is straight below it.
         /// </summary>
         bool StillClear(Rectangle r, IntPtr standingOn, bool inWorkArea, out bool canFall);
+        /// <summary>Whether a cushion that Mini put at `r` itself should not stay: a window came in front of the one it stands on, the person types there, or it is not wholly on the screen.</summary>
+        bool InTheWay(Rectangle r, IntPtr standingOn);
     }
 
     public static class Places
@@ -237,6 +239,9 @@ namespace MiniBot
             {
                 case "home":
                     return home();
+                case "floor":
+                    // Straight down from home, whatever is there: for a cushion whose window is gone.
+                    return new Point(Math.Max(work.Left, Math.Min(home().X, work.Right - bot.Width)), work.Bottom - bot.Height);
                 case "taskbar":
                     {
                         int y = work.Bottom - bot.Height;
@@ -324,6 +329,10 @@ namespace MiniBot
         {
             var w = Of(standingOn);
             if (w == null) return null;
+            // Where it is now, not a quarter of a second ago: the cushion keeps up with a window that is dragged.
+            Native.RECT now;
+            if (Native.DwmGetWindowAttribute(standingOn, Native.DWMWA_EXTENDED_FRAME_BOUNDS, out now, 16) == 0 && now.Right > now.Left)
+                w.Bounds = Rectangle.FromLTRB(now.Left, now.Top, now.Right, now.Bottom);
             Rectangle before;
             if (!known.TryGetValue(standingOn, out before)) before = w.Bounds;
             known[standingOn] = w.Bounds;
@@ -342,6 +351,19 @@ namespace MiniBot
             var list = Windows();
             int index = list.FindIndex(w => w.Handle == standingOn);
             return index < 0 || Uncovered(r, list, index);
+        }
+
+        public bool InTheWay(Rectangle r, IntPtr standingOn)
+        {
+            if (!WorkArea.Contains(r)) return true;
+            // The lower part, where the cushion and Mini are: over it is only room for a hat.
+            var solid = Rectangle.FromLTRB(r.Left, r.Top + r.Height / 3, r.Right, r.Bottom);
+            var caret = Places.Caret();
+            if (!caret.IsEmpty && Rectangle.Inflate(caret, Ui.Px(40), Ui.Px(24)).IntersectsWith(solid)) return true;
+            if (standingOn == IntPtr.Zero) return false;
+            var list = Windows();
+            int index = list.FindIndex(w => w.Handle == standingOn);
+            return index > 0 && !Uncovered(solid, list, index);
         }
 
         public bool StillThere(IntPtr standingOn)

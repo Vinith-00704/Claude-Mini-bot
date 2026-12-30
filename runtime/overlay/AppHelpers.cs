@@ -69,7 +69,7 @@ namespace MiniBot
         bool ControlShowing()
         {
             return controlStatus != "off" || controlFrame.IsShown || markHeld || DateTime.UtcNow < markedUntil
-                || pointUntil != DateTime.MinValue || walked || walkStart != DateTime.MinValue
+                || pointUntil != DateTime.MinValue || walked
                 || Json.Str(Json.Obj(Json.Obj(st, "computer"), "question"), "id").Length > 0;
         }
 
@@ -104,7 +104,7 @@ namespace MiniBot
             if (preview != null && !preview.IsDisposed && preview.Visible) avoid.Add(preview.Bounds);
             if (StatusPanelOpen && statusPanel.Visible) avoid.Add(statusPanel.Bounds);
             if (menu != null && !menu.IsDisposed && menu.Visible) avoid.Add(menu.Bounds);
-            focusBadge.Place(Helpers.FocusBadgeText(Json.Obj(st, "focus")), bot.Bounds, avoid.ToArray(), helperPalette);
+            focusBadge.Place(Helpers.FocusBadgeText(Json.Obj(st, "focus")), HomeBounds(), avoid.ToArray(), helperPalette);
         }
 
         // ---- the music card (Mini Music) ----
@@ -202,7 +202,7 @@ namespace MiniBot
         bool CardBusy()
         {
             string phase = bot.Phase;
-            return MusicInterrupted() || panel.Visible || phase == "sending" || phase == "thinking" || phase == "working";
+            return MusicInterrupted() || InTheAir() || panel.Visible || phase == "sending" || phase == "thinking" || phase == "working";
         }
 
         bool MusicMotionReduced() { return look.Reduced || animationsOff; }
@@ -210,7 +210,7 @@ namespace MiniBot
         bool CanSing()
         {
             return trackStatus == "playing" && !CardUp() && !MusicMotionReduced() && bot.Visible && !isLocked
-                && !bot.IsDragging && !player.Falling && !player.EdgePose && !MusicInterrupted();
+                && !InTheAir() && !player.Falling && !player.EdgePose && !MusicInterrupted();
         }
 
         /// <summary>How many rows of the crab's art something it wears reaches above the top of its body (a hat, an item held high).</summary>
@@ -266,6 +266,8 @@ namespace MiniBot
             {
                 if (cardState == CardState.Rising && row != null && TrackKey(cardRow) == key)
                     cardOwed = status == "playing" || includePaused;
+                // Thrown, or off on a trip, with the card up: it comes back when Mini sits again.
+                if (InTheAir() && (cardState == CardState.Rising || cardState == CardState.Held) && row != null && TrackKey(cardRow) == key) cardOwed = true;
                 if (CardUp()) HideCard();
                 return;
             }
@@ -316,7 +318,7 @@ namespace MiniBot
                 musicCard = new MusicCard();
                 musicCard.Pressed += OnMusicButton;
             }
-            var screen = Screen.FromRectangle(bot.Bounds);
+            var screen = Screen.FromRectangle(ArtBounds());
             var safe = Rectangle.Intersect(screen.WorkingArea, Rectangle.Inflate(screen.Bounds, -Ui.Px(10), -Ui.Px(10)));
             bool reduced = MusicMotionReduced();
             double slide = CardSlide(now);
@@ -644,7 +646,7 @@ namespace MiniBot
             if (isError) ShowError(text); else ShowInfo(text);
             if (panel.Visible || !bot.Visible) return;
             panel.Relayout();
-            panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
+            panel.PlaceNear(HomeBounds(), Screen.FromRectangle(HomeBounds()).WorkingArea);
             panel.ShowWithoutTakingFront();
             liveOpenedPanel = true;
             closePanelAt = DateTime.UtcNow.AddSeconds(8);

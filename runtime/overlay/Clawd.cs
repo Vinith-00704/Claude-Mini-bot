@@ -178,6 +178,101 @@ namespace MiniBot
             return pose;
         }
 
+        /// <summary>
+        /// What tells the picture at `t` from another of the same look: while it stays the same nothing needs drawing again.
+        /// Null when it changes all the time (eating, or the moving mark of what Claude is doing).
+        /// </summary>
+        public static string PoseKey(Look look, string phase, bool listening, double t)
+        {
+            if (look.Meal != null || !listening && !look.Reduced && (phase == "sending" || phase == "thinking" || phase == "working")) return null;
+            var p = PoseFor(look, phase, listening, t);
+            return p.Eyes + "|" + p.Arms + "|" + p.Feet + "|" + p.Hop + p.Lift + "," + p.Lean + p.Squash + p.CutRow + p.Card + p.Mic + p.HasMouth
+                + p.HeadTurn + "," + p.Chin + "," + p.Mouth;
+        }
+
+        /// <summary>
+        /// The crab in the air or carrying its cushion, in cells from the middle of its feet: the same parts as standing still, but
+        /// its arms, legs and eyes may be anywhere between two cells. `l` draws one colour as one shape, so nothing gapes when it leans.
+        /// </summary>
+        internal static void DrawInFlight(Graphics g, BoxLayer l, Look look, SeatModel m, Vec gaze)
+        {
+            const double top = -15;
+            Color body = Ui.Skin(look.Skin);
+            double t = m.Time;
+            bool toting = m.Trip != Trip.None, kick = m.Flight == Flight.Held || m.Flight == Flight.Fall;
+            bool stepLeft = (int)(t / 0.16) % 2 == 0;
+            for (int i = 0; i < 4; i++)
+            {
+                double up = m.Striding ? ((i < 2) == stepLeft ? 1.2 : 0) : kick ? 0.8 * Math.Sin(t * 17 + i * 1.9) : 0;
+                l.Box(body, Legs[i] - 12, top + 11.5, 2, 3.5 - up);
+            }
+            double leftArm = top + 6 - 4.6 * m.ArmL.Value, rightArm = top + 6 - 4.6 * m.ArmR.Value;
+            if (toting && m.Trip == Trip.Go)
+            {
+                // Both claws up under the cushion.
+                double claws = top + CardClawRow(look);
+                l.Box(body, -12, claws, 3, 2.2);
+                l.Box(body, 9, claws, 3, 2.2);
+                l.Box(body, -11, claws + 2, 2.2, top + 5 - claws - 2);
+                l.Box(body, 8.8, claws + 2, 2.2, top + 5 - claws - 2);
+                leftArm = rightArm = top + 2;
+            }
+            l.Box(body, -12, leftArm, 3.4, 3);
+            l.Box(body, 8.6, rightArm, 3.4, 3);
+            l.Box(body, -9, top, 18, 12);
+
+            bool goggles = m.Gear == Gear.Wing;
+            if (goggles) SeatArt.Goggles(l);
+            bool happy = m.Gear == Gear.Chute && m.Flight == Flight.Fly || m.Gear == Gear.Hop || m.Trip == Trip.Put;
+            bool wide = !toting && (m.Flight == Flight.Fall || m.Flight == Flight.Open || m.Flight == Flight.Held && m.Go.Len > 260 * m.K);
+            double lx = gaze.X * 0.9, ly = gaze.Y * 0.7;
+            if (toting) { lx = Math.Max(-0.9, Math.Min(0.9, m.Lean.Value * 0.3)); ly = m.Trip == Trip.Lift ? -0.8 : 0; }
+            foreach (double x in new[] { -6.0, 5.0 })
+            {
+                if (goggles) l.Box(EyeColor, x + lx * 0.6, top + 3.6, 1, 1.8);
+                else if (happy)
+                {
+                    l.Box(EyeColor, x - 1.2, top + 4, 1.35, 1.5);
+                    l.Box(EyeColor, x - 0.1, top + 3.1, 1.2, 1.4);
+                    l.Box(EyeColor, x + 0.85, top + 4, 1.35, 1.5);
+                }
+                else if (wide) l.Box(EyeColor, x - 0.4 + lx, top + 2.4 + ly, 1.8, 4);
+                else l.Box(EyeColor, x + lx, top + 3 + ly, 1, 3);
+            }
+            if (wide) l.Box(EyeColor, -1, top + 7.6, 2, 1.6);
+
+            if (look.WearsAddons)
+                foreach (var slot in WearOrder)
+                {
+                    Addon a = null;
+                    foreach (var w in look.Worn) if (w.Slot == slot) { a = w; break; }
+                    if (a == null) continue;
+                    if (slot == "feet") { foreach (var x in Legs) ArtInFlight(l, a, x - 12 + a.AtX, -3 + a.AtY); }
+                    // The goggles take the place of glasses, and full claws of what the right one holds.
+                    else if (slot == "eyes" && goggles || slot == "hand" && toting) continue;
+                    else if (slot == "hand") ArtInFlight(l, a, 9 + a.AtX, rightArm + a.AtY);
+                    else ArtInFlight(l, a, a.AtX - 12, top + a.AtY);
+                }
+            l.Flush();
+        }
+
+        static void ArtInFlight(BoxLayer l, Addon a, double col, double row)
+        {
+            // One colour at a time, each box a little larger than its cell, so that no line shows between two.
+            foreach (var colour in a.Palette)
+                for (int y = 0; y < a.Art.Length; y++)
+                {
+                    string line = a.Art[y];
+                    for (int x = 0; x < line.Length;)
+                    {
+                        int run = 1;
+                        while (x + run < line.Length && line[x + run] == line[x]) run++;
+                        if (line[x] == colour.Key && line[x] != '.') l.Box(colour.Value, col + x, row + y, run + 0.06, 1.06);
+                        x += run;
+                    }
+                }
+        }
+
         /// <summary>Where the mouth is while it is open, for the file flying toward it.</summary>
         public static PointF MouthAt(float x0, float y0, float s)
         {
@@ -250,7 +345,7 @@ namespace MiniBot
                 Action<Brush, int, int, int, int> cells = (brush, col, row, cols, rows) =>
                     g.FillRectangle(brush, ox + col * u, oy + row * u - lift, cols * u, rows * u);
 
-                if (eating || !pose.NoShadow) g.FillRectangle(shade, ox + 4 * u, oy + 15 * u, 16 * u, u);
+                if ((eating || !pose.NoShadow) && !look.NoShadow) g.FillRectangle(shade, ox + 4 * u, oy + 15 * u, 16 * u, u);
 
                 // At the widest turn, a stepped corner and a narrow shaded side give the face depth.
                 int turn = pose.HeadTurn;
@@ -283,6 +378,15 @@ namespace MiniBot
                     case "wink":
                         cells(ink, leftEye, 3 + faceRow, 1, 3);
                         cells(ink, rightEye - 1, 4 + faceRow, 3, 1);
+                        break;
+                    case "happy":
+                        // Smiling eyes: a small roof each.
+                        foreach (int eye in new[] { leftEye, rightEye })
+                        {
+                            cells(ink, eye - 1, 4 + faceRow, 1, 1);
+                            cells(ink, eye, 3 + faceRow, 1, 1);
+                            cells(ink, eye + 1, 4 + faceRow, 1, 1);
+                        }
                         break;
                     default:
                         cells(ink, leftEye + shift, (leftFar ? 4 : 3) + faceRow, 1, leftFar ? 2 : 3);

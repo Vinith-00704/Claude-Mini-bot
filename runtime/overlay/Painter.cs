@@ -26,6 +26,8 @@ namespace MiniBot
         public List<Addon> Worn = new List<Addon>();
         /// <summary>A pose set from outside (a move being played), or null for the standard pose of the state.</summary>
         public PoseOverride Override;
+        /// <summary>It sits on its cushion or is in the air: there is no floor for its shadow.</summary>
+        public bool NoShadow;
 
         /// <summary>True for a bot that is drawn from its own pixel art.</summary>
         public bool IsCustom { get { return Avatar == "custom" && Sprite != null; } }
@@ -119,6 +121,14 @@ namespace MiniBot
             return PadTop(s) + (int)(s * 0.97f);
         }
 
+        /// <summary>From its feet up to what it carries overhead: on its raised claws for the crab (over its hat), just over the head for another look.</summary>
+        public static double OverheadOf(Look look)
+        {
+            int s = BodyPx(look.Size), u = s / 24;
+            if (!look.IsCustom && (look.Avatar == "clawd" || look.Avatar == "custom")) return (15 - Clawd.CardClawRow(look)) * u - 2;
+            return FeetY(look) - PadTop(s) + u;
+        }
+
         public static bool IsAnimated(Look look, string phase, bool listening)
         {
             if (look.Override != null) return true;
@@ -161,12 +171,18 @@ namespace MiniBot
             var bmp = new Bitmap(size.Width, size.Height, PixelFormat32());
             using (var g = Smooth(bmp))
             {
-                float x0 = PadX(s), y0 = PadTop(s);
-                DrawCharacter(g, x0, y0, s, look, phase, listening, t);
-                if (look.Meal != null && !look.Reduced) DrawFlyingFile(g, x0, y0, s, look);
-                if (showName) DrawName(g, look.Name, size.Width, y0 + ArtHeight(look, s) + s * 0.06f);
+                DrawWithMeal(g, look, s, phase, listening, t);
+                if (showName) DrawName(g, look.Name, size.Width, PadTop(s) + ArtHeight(look, s) + s * 0.06f);
             }
             return bmp;
+        }
+
+        /// <summary>The character at `s` in its own window's room (WindowSize), with the file flying to its mouth while it eats.</summary>
+        public static void DrawWithMeal(Graphics g, Look look, int s, string phase, bool listening, double t)
+        {
+            float x0 = PadX(s), y0 = PadTop(s);
+            DrawCharacter(g, x0, y0, s, look, phase, listening, t);
+            if (look.Meal != null && !look.Reduced) DrawFlyingFile(g, x0, y0, s, look);
         }
 
         static System.Drawing.Imaging.PixelFormat PixelFormat32()
@@ -287,7 +303,7 @@ namespace MiniBot
             }
         }
 
-        static void DrawName(Graphics g, string name, int width, float y)
+        public static void DrawName(Graphics g, string name, int width, float y)
         {
             using (var font = Ui.Font(8.5f, FontStyle.Bold))
             using (var format = new StringFormat { Alignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
@@ -354,7 +370,7 @@ namespace MiniBot
             }
 
             // Shadow, drawn first and shrinking a little as the character rises.
-            using (var shadow = new SolidBrush(Color.FromArgb(55, 0, 0, 0)))
+            if (!look.NoShadow) using (var shadow = new SolidBrush(Color.FromArgb(55, 0, 0, 0)))
             {
                 float sw = s * (0.56f - (bob < 0 ? -bob / s : 0) * 1.5f);
                 g.FillEllipse(shadow, x0 + (s - sw) / 2f, y0 + s * 0.97f, sw, s * 0.06f);
@@ -609,7 +625,7 @@ namespace MiniBot
         /// check in the success colour, a problem a mark in the error colour. Listening
         /// is the one exception: a red microphone disc, so recording is never ambiguous.
         /// </summary>
-        static void DrawMark(Graphics g, float x0, float y0, float s, string phase, bool listening, Color accent, double t, bool reduced)
+        public static void DrawMark(Graphics g, float x0, float y0, float s, string phase, bool listening, Color accent, double t, bool reduced)
         {
             float cx = x0 + s * 0.80f, cy = y0 - s * 0.14f;
             if (listening)

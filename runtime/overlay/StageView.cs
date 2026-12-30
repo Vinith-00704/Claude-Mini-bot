@@ -59,6 +59,7 @@ namespace MiniBot
             public bool StillThere(IntPtr standingOn) { return true; }
             public bool Clear(Rectangle r, IntPtr standingOn) { return true; }
             public bool StillClear(Rectangle r, IntPtr standingOn, bool inWorkArea, out bool canFall) { canFall = true; return true; }
+            public bool InTheWay(Rectangle r, IntPtr standingOn) { return false; }
         }
 
         public Palette Colors = Ui.PaletteFor("dark", "claude");

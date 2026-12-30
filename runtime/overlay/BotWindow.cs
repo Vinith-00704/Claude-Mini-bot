@@ -2,9 +2,8 @@
 // character is drawn and clicks on the empty corners pass through to whatever
 // is underneath.
 //
-// Click and drag share one gesture: if the pointer moves past a small
-// threshold the press becomes a drag and moves the window; otherwise releasing
-// is a click. Right-click asks for the quick-actions menu.
+// It draws what SeatModel says (Seat.cs) and tells of a press; AppSeat.cs tells
+// a click from a drag. Right-click asks for the quick-actions menu.
 
 using System;
 using System.Drawing;
@@ -67,10 +66,10 @@ namespace MiniBot
         }
     }
 
-    public class BotWindow : LayeredForm
+    public class BotWindow : Pane
     {
-        public event Action Clicked;
-        public event Action<Point> Dragged;
+        /// <summary>The left button went down on Mini, there on the screen. AppSeat.cs follows the hand from then on.</summary>
+        public event Action<Point> Pressed;
         public event Action<Point> MenuRequested;
         public event Action DropHover;                        // a drag with files is over the bot (raised again and again while it stays)
         public event Action<string[], PointF> FilesDropped;   // files or folders were dropped: their paths, and where on the bot
@@ -80,15 +79,11 @@ namespace MiniBot
         public string Phase = "idle";
         public bool Listening;
         public int Opacity100 = 100;
-        /// <summary>The name under the bot: left out while it is away from home (on a window's top it would cover the title).</summary>
-        public bool ShowName = true;
-        public bool IsDragging { get; private set; }
-        /// <summary>The left button is down on the bot (a click or the start of a drag): nothing else moves it meanwhile.</summary>
-        public bool IsPressed { get { return down && (Control.MouseButtons & MouseButtons.Left) != 0; } }
+        /// <summary>The hand holds Mini in the air.</summary>
+        public bool IsDragging;
+        /// <summary>The top left of Mini's body (Painter.WindowSize): the window is larger, with room for a parachute.</summary>
+        public Point Body { get; private set; }
 
-        bool down;
-        Point pressScreen;
-        Point pressLocation;
         string lastKey = "";
         bool hadMeal;
 
@@ -124,74 +119,45 @@ namespace MiniBot
             if (!HasFiles(e) || FilesDropped == null) return;
             var paths = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (paths == null || paths.Length == 0) return;
-            var at = PointToClient(new Point(e.X, e.Y));
-            FilesDropped(paths, new PointF(at.X, at.Y));
+            FilesDropped(paths, new PointF(e.X - Body.X, e.Y - Body.Y));
         }
 
-        /// <summary>Redraws if anything visible changed or the character is animating.</summary>
-        public void Redraw(double t, bool force)
+        /// <summary>Draws Mini where the model has it, if anything visible changed. `gaze` is where its eyes look in the air.</summary>
+        public void Draw(SeatModel m, double t, Vec gaze, bool force)
         {
             if (Meal != null && Meal.Done) Meal = null;
             Look.Meal = Meal;
-            if ((Meal != null) != hadMeal) { hadMeal = Meal != null; force = true; }   // draw the last frame of a meal, and the plain bot after it
-            bool animated = Painter.IsAnimated(Look, Phase, Listening);
-            string key = Look.ArtKey + Look.Accent + Look.Name + Look.Size + Look.Idle + Look.Speed + Look.Reduced
-                + Phase + Listening + Opacity100 + ShowName + (Look.Override != null);
-            if (!force && !animated && key == lastKey) return;
-            lastKey = key;
-            var size = Painter.WindowSize(Look);
-            if (Size != size) Size = size;
-            using (var bmp = Painter.RenderWindow(Look, Phase, Listening, t, ShowName))
-                SetBitmap(bmp, (byte)(255 * Math.Max(20, Math.Min(100, Opacity100)) / 100));
+            Look.NoShadow = true;
+            if ((Meal != null) != hadMeal) { hadMeal = Meal != null; force = true; }   // the last frame of a meal, and the plain bot after it
+            Body = SeatArt.BodyAt(m, Look);
+            bool crab = !Look.IsCustom && (Look.Avatar == "clawd" || Look.Avatar == "custom");
+            // Null while the picture changes all the time.
+            string pose = m.Moving || m.Puffs.Count > 0 ? null : crab ? Clawd.PoseKey(Look, Phase, Listening, t)
+                : Painter.IsAnimated(Look, Phase, Listening) ? null : "";
+            string key = Look.ArtKey + Look.Accent + Look.Size + Look.Idle + Look.Speed + Look.Reduced
+                + Phase + Listening + Opacity100 + (Look.Override != null) + Body.X + "," + Body.Y + pose;
+            if (!force && pose != null && key == lastKey) return;
+            lastKey = pose == null ? "" : key;
+
+            double k = m.K;
+            Room((int)(360 * k), (int)(344 * k));
+            var g = Begin((int)Math.Floor(m.At.X) - PaneWidth / 2, (int)Math.Floor(m.At.Y - 236 * k));
+            SeatArt.Bot(g, m, Look, Phase, Listening, t, gaze);
+            if (m.Sitting && !m.Dropping && m.Below.Target == 0) SeatArt.Cushion(g, m, true);
+            SeatArt.Puffs(g, m);
+            Finish(Opacity100);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left) return;
-            down = true;
-            IsDragging = false;
-            pressScreen = PointToScreen(e.Location);
-            pressLocation = Location;
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            if (!down) return;
-            var now = PointToScreen(e.Location);
-            int dx = now.X - pressScreen.X, dy = now.Y - pressScreen.Y;
-            if (!IsDragging && Math.Abs(dx) + Math.Abs(dy) > Ui.Px(5)) IsDragging = true;
-            if (IsDragging) Location = new Point(pressLocation.X + dx, pressLocation.Y + dy);
+            if (e.Button == MouseButtons.Left && Pressed != null) Pressed(PointToScreen(e.Location));
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (e.Button == MouseButtons.Right)
-            {
-                if (MenuRequested != null) MenuRequested(PointToScreen(e.Location));
-                return;
-            }
-            if (e.Button != MouseButtons.Left || !down) return;
-            down = false;
-            // If the window actually moved with the pointer it was a drag, whatever the flag says.
-            if (Math.Abs(Location.X - pressLocation.X) + Math.Abs(Location.Y - pressLocation.Y) > Ui.Px(5)) IsDragging = true;
-            if (IsDragging)
-            {
-                IsDragging = false;
-                if (Dragged != null) Dragged(Location);
-            }
-            else if (Clicked != null) Clicked();
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e) { }
-
-        /// <summary>The mouse was taken away mid-press (Alt+Tab, a prompt of Windows): no release will come, so the press ends here.</summary>
-        protected override void OnMouseCaptureChanged(EventArgs e)
-        {
-            base.OnMouseCaptureChanged(e);
-            if (down && (Control.MouseButtons & MouseButtons.Left) == 0) { down = false; IsDragging = false; }
+            if (e.Button == MouseButtons.Right && MenuRequested != null) MenuRequested(PointToScreen(e.Location));
         }
     }
 

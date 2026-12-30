@@ -98,9 +98,7 @@ namespace MiniBot
         string lastAnnouncement;
         // Showing where: the character goes to the spot, and comes back.
         DateTime pointUntil = DateTime.MinValue;
-        Point walkFrom, walkTo, botHome;
-        DateTime walkStart = DateTime.MinValue;
-        bool walked;
+        bool walked;                            // Mini left its cushion for the spot it points at
         string cardId;                          // the question in the panel now ("paused" for the takeover card), or null
         string[] cardChoices = new string[0];   // what each of its buttons answers
         bool cardOpenedPanel;                   // the panel was opened for the card, so it closes after
@@ -130,7 +128,7 @@ namespace MiniBot
         bool reviewVoice;   // what was just heard is waiting for the person to read, edit and send: nothing is sent by itself
         bool onboardingShown;
         bool silentEnd;
-        // Moves: Mini leaves its spot when nothing is happening. Home is where PlaceBot puts it or the person drops it.
+        // Moves: what Mini does when nothing is happening. Home is where its cushion is (AppSeat.cs).
         MovePlayer player;
         Bubble bubble;
         Point homeLocation;
@@ -171,6 +169,7 @@ namespace MiniBot
             hotkey.Pressed += delegate { SetVisible(!Json.Bool(Json.Obj(st, "config"), "visible", true)); };
             BuildControl();
             BuildLive();
+            BuildSeat();
             BuildMoves();
             WireEvents();
 
@@ -190,26 +189,7 @@ namespace MiniBot
 
         void WireEvents()
         {
-            bot.Clicked += delegate
-            {
-                // Away from home, a click only brings it back: nothing opens.
-                if (player.IsAway) { player.GoHomeNow(); TickMoves(true); return; }
-                TogglePanel();
-            };
-            bot.Dragged += delegate (Point location)
-            {
-                // Keep the bot where it can be seen and grabbed again.
-                var work = Screen.FromRectangle(new Rectangle(location, bot.Size)).WorkingArea;
-                location = new Point(
-                    Math.Max(work.Left, Math.Min(location.X, work.Right - bot.Width)),
-                    Math.Max(work.Top, Math.Min(location.Y, work.Bottom - bot.Height)));
-                // Whatever played stops, and where it was dropped is home from now on.
-                player.GoHomeNow();
-                homeLocation = location;
-                bot.Location = location;
-                positionKey = "";
-                Try(delegate { st = api.Apply(Op("move", "x", location.X, "y", location.Y)); positionKey = PositionKey(); });
-            };
+            WireSeat();
             bot.MenuRequested += ShowMenu;
             panel.SendRequested += delegate (string text) { Send(text, reviewVoice ? "voice" : "text"); };
             panel.MicRequested += delegate { holdToTalk = false; OnMic(); };
@@ -243,7 +223,7 @@ namespace MiniBot
             panel.ChoiceMade += OnChoice;
             panel.InputEdited += delegate { closePanelAt = DateTime.MaxValue; };
             // The menu key in the panel: the bot's menu, beside the bot's top-right.
-            panel.MenuKeyPressed += delegate { ShowMenu(new Point(bot.Right, bot.Top)); };
+            panel.MenuKeyPressed += delegate { ShowMenu(new Point(HomeBounds().Right, HomeBounds().Top)); };
         }
 
         static Dictionary<string, object> Op(string op, params object[] pairs)
@@ -391,12 +371,8 @@ namespace MiniBot
             {
                 ui.Post(delegate
                 {
-                    // A move stops first, so the walk to the spot starts from home and comes back there.
-                    if (player != null)
-                    {
-                        player.GoHomeNow();
-                        if (!walked && walkStart == DateTime.MinValue && bot.Visible && !bot.IsDragging) bot.Location = homeLocation;
-                    }
+                    // A move stops first: what it was doing gives way to the spot.
+                    if (player != null) player.GoHomeNow();
                     ShowPoint(p, text, seconds);
                 }, null);
             };
@@ -594,8 +570,8 @@ namespace MiniBot
         void PlacePreview()
         {
             if (preview == null || preview.IsDisposed) return;
-            var keepClear = panel.Visible ? Rectangle.Union(panel.Bounds, bot.Bounds) : bot.Bounds;
-            preview.PlaceBeside(keepClear, Screen.FromRectangle(bot.Bounds).WorkingArea);
+            var home = HomeBounds();
+            preview.PlaceBeside(panel.Visible ? Rectangle.Union(panel.Bounds, home) : home, Screen.FromRectangle(home).WorkingArea);
         }
 
         void HidePreview()
@@ -627,7 +603,7 @@ namespace MiniBot
             if (!panel.Visible)
             {
                 panel.Relayout();
-                panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
+                panel.PlaceNear(HomeBounds(), Screen.FromRectangle(HomeBounds()).WorkingArea);
                 panel.ShowQuietly = true;
                 try { panel.Show(); }
                 finally { panel.ShowQuietly = false; }
@@ -724,21 +700,23 @@ namespace MiniBot
             if (visible)
             {
                 string pk = PositionKey();
-                if (!bot.Visible || (pk != positionKey && !bot.IsDragging))
+                if (!bot.Visible || (pk != positionKey && holding == Hand.Free))
                 {
                     positionKey = pk;
                     PlaceBot();
                 }
                 if (!bot.Visible)
                 {
+                    cushion.Show();
                     bot.Show();
-                    bot.Redraw(clock.Elapsed.TotalSeconds, true);
+                    DrawSeat(true);
                 }
             }
             else if (bot.Visible)
             {
                 HidePanel();
                 bot.Hide();
+                cushion.Hide();
             }
 
             ApplyBadge();
@@ -839,13 +817,12 @@ namespace MiniBot
 
         void Tick()
         {
-            double t = clock.Elapsed.TotalSeconds;
             // A drag that has left (no word of it for a moment) closes the mouth again.
             if (bot.Meal != null && bot.Meal.Stage == Meal.Open && (DateTime.UtcNow - hoverAt).TotalMilliseconds > 450) bot.Meal = null;
             TickMoves(false);
             if (StatusPanelOpen && statusPanel.Visible) statusPanel.Wear(player.Reacting ? player.Pose : null);
-            if (bot.Visible) bot.Redraw(t, false);
-            if (panel.Visible && bot.Visible) panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
+            if (!frames.Running) StepSeat();
+            if (panel.Visible && bot.Visible) panel.PlaceNear(HomeBounds(), Screen.FromRectangle(HomeBounds()).WorkingArea);
             if (preview != null && !preview.IsDisposed && preview.Visible) PlacePreview();
             PlaceFocusBadge();
             HarvestVoice();
@@ -886,7 +863,7 @@ namespace MiniBot
         {
             if (!bot.Visible) return;
             panel.Relayout();
-            panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
+            panel.PlaceNear(HomeBounds(), Screen.FromRectangle(HomeBounds()).WorkingArea);
             panel.Show();
             Native.SetForegroundWindow(panel.Handle);
             panel.FocusInput();
@@ -1125,7 +1102,7 @@ namespace MiniBot
             try
             {
                 // Every window of the bot is kept out of its pictures: a new window goes in this list and in AttachWindowPicture's.
-                picture = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicCard, liveRing });
+                picture = ScreenGrab.Capture(new Form[] { bot, cushion, panel, badge, settings, teach, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicCard, liveRing });
                 others = ScreenGrab.Windows();
             }
             catch (Exception e)
@@ -1817,7 +1794,7 @@ namespace MiniBot
         {
             if (panel.Visible || !bot.Visible) return;
             panel.Relayout();
-            panel.PlaceNear(bot.Bounds, Screen.FromRectangle(bot.Bounds).WorkingArea);
+            panel.PlaceNear(HomeBounds(), Screen.FromRectangle(HomeBounds()).WorkingArea);
             panel.ShowWithoutTakingFront();
             liveOpenedPanel = true;
         }
@@ -2039,7 +2016,7 @@ namespace MiniBot
             try
             {
                 // Every window of the bot is kept out of the picture: a new window goes in this list and in BeginScreenshot's.
-                using (var all = ScreenGrab.Capture(new Form[] { bot, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicCard, liveRing }))
+                using (var all = ScreenGrab.Capture(new Form[] { bot, cushion, panel, badge, settings, teach, pill, preview, bubble, strip, statusPanel, todoWindow, focusBadge, musicCard, liveRing }))
                 {
                     Native.RECT r;
                     Rectangle area = ScreenGrab.Desktop;
@@ -2352,79 +2329,38 @@ namespace MiniBot
             FocusBadgeOffFor(0);
             controlFrame.Point(at, text, CurrentPalette().Accent);
             pointUntil = DateTime.UtcNow.AddSeconds(seconds);
-            if (!bot.Visible || look.Reduced || bot.IsDragging) return;
-            if (!walked) botHome = bot.Location;
+            if (!bot.Visible || look.Reduced || animationsOff || bot.IsDragging) return;
+            // On its own, without the cushion: it hovers beside the spot until the time is over.
             walked = true;
+            var size = Painter.WindowSize(look);
+            int feet = Painter.FeetY(look);
             var work = Screen.FromPoint(at).WorkingArea;
             int x = at.X + Ui.Px(44), y = at.Y + Ui.Px(14);
-            if (x + bot.Width > work.Right) x = at.X - Ui.Px(44) - bot.Width;
-            WalkTo(new Point(Math.Max(work.Left, x), Math.Max(work.Top, Math.Min(y, work.Bottom - bot.Height))));
-        }
-
-        void WalkTo(Point target)
-        {
-            walkFrom = bot.Location;
-            walkTo = target;
-            walkStart = DateTime.UtcNow;
+            if (x + size.Width > work.Right) x = at.X - Ui.Px(44) - size.Width;
+            x = Math.Max(work.Left, x);
+            y = Math.Max(work.Top, Math.Min(y, work.Bottom - feet));
+            seat.Errand(new Vec(x + size.Width / 2, y + feet));
+            frames.Run();
         }
 
         void TickPoint()
         {
-            if (pointUntil != DateTime.MinValue && DateTime.UtcNow >= pointUntil)
-            {
-                pointUntil = DateTime.MinValue;
-                controlFrame.Unmark();
-                if (walked)
-                {
-                    walked = false;
-                    if (!bot.IsDragging) WalkTo(botHome);
-                }
-            }
-            if (walkStart == DateTime.MinValue) return;
-            // A hand on the bot ends the walk: where the person puts it is where it stays.
-            if (bot.IsDragging) { walkStart = DateTime.MinValue; walked = false; return; }
-            double t = Math.Min(1.0, (DateTime.UtcNow - walkStart).TotalMilliseconds / 550.0);
-            double eased = t * t * (3 - 2 * t);
-            bot.Location = new Point((int)(walkFrom.X + (walkTo.X - walkFrom.X) * eased), (int)(walkFrom.Y + (walkTo.Y - walkFrom.Y) * eased));
-            if (t >= 1.0) walkStart = DateTime.MinValue;
-        }
-
-        // ---- placing the bot ----
-
-        void PlaceBot()
-        {
-            var size = Painter.WindowSize(look);
-            var pos = Json.Obj(ActiveProfile(), "position");
-            string anchor = Json.Str(pos, "anchor", "bottom-right");
-            Rectangle work = Screen.PrimaryScreen.WorkingArea;
-            int margin = Ui.Px(24);
-            int x, y;
-            if (anchor == "custom")
-            {
-                x = Json.Int(pos, "x");
-                y = Json.Int(pos, "y");
-                work = Screen.FromPoint(new Point(x, y)).WorkingArea;
-            }
-            else
-            {
-                x = anchor.EndsWith("left") ? work.Left + margin : work.Right - size.Width - margin;
-                y = anchor.StartsWith("top") ? work.Top + margin : work.Bottom - size.Height - margin;
-            }
-            x = Math.Max(work.Left, Math.Min(x, work.Right - size.Width));
-            y = Math.Max(work.Top, Math.Min(y, work.Bottom - size.Height));
-            bot.Size = size;
-            // This is home: a move leaves from here and comes back here.
-            homeLocation = new Point(x, y);
-            if (player != null) player.GoHomeNow();
-            bot.Location = homeLocation;
-            bot.Redraw(clock.Elapsed.TotalSeconds, true);
+            // A hand on the bot ends it: let go, it flies back to its cushion.
+            if (bot.IsDragging) walked = false;
+            if (pointUntil == DateTime.MinValue || DateTime.UtcNow < pointUntil) return;
+            pointUntil = DateTime.MinValue;
+            controlFrame.Unmark();
+            if (!walked) return;
+            walked = false;
+            seat.Return();
+            frames.Run();
         }
 
         // ---- moves: what Mini does when nothing is happening ----
 
         void BuildMoves()
         {
-            player = new MovePlayer(new RealStage(delegate { return homeLocation; }, KeepClear, delegate { return bot.Location; }));
+            player = new MovePlayer(new RealStage(delegate { return FootOf(homeLocation); }, KeepClear)) { Mover = new SeatMover(this) };
             bubble = new Bubble();
             // Raised as Mini lands on the taskbar: the reaction, handed in now, starts from where it landed.
             player.WindowGone += delegate
@@ -2467,7 +2403,7 @@ namespace MiniBot
             trigger = null;
             if (!bot.Visible) return Tier.None;
             bool question = Json.Str(Json.Obj(Json.Obj(st, "computer"), "question"), "id").Length > 0 || Json.Str(Json.Obj(st, "card"), "id").Length > 0;
-            bool pointed = pointUntil > DateTime.UtcNow || walked || walkStart != DateTime.MinValue;
+            bool pointed = pointUntil > DateTime.UtcNow || walked;
             if (bot.Listening || cardId != null || question || controlStatus != "off" || bot.Phase == "error" || pointed) return Tier.Blocked;
             switch (bot.Phase)
             {
@@ -2509,14 +2445,12 @@ namespace MiniBot
             return power.PowerLineStatus != PowerLineStatus.Online && power.BatteryLifePercent < 0.2f;
         }
 
-        /// <summary>The bot's window at home, wherever a move has taken it: Claude Code's window docks beside this.</summary>
-        Rectangle HomeBounds() { return new Rectangle(homeLocation, bot.Size); }
-
         /// <summary>Where the character's art is on the screen, for the bubble beside it.</summary>
         Rectangle ArtBounds()
         {
             int s = Painter.BodyPx(look.Size);
-            return new Rectangle(bot.Left + Painter.PadX(s), bot.Top + Painter.PadTop(s), s, Painter.ArtHeight(look, s));
+            var body = SeatArt.BodyAt(seat, look);
+            return new Rectangle(body.X + Painter.PadX(s), body.Y + Painter.PadTop(s), s, Painter.ArtHeight(look, s));
         }
 
         /// <summary>Lets the player decide, then puts the bot where it says, in the pose it says, with its bubble; `draw` redraws it at once (outside the frame tick).</summary>
@@ -2532,13 +2466,15 @@ namespace MiniBot
             c.PlayOn = playOn;
             c.Often = Json.Str(play, "often", "sometimes");
             c.PanelOpen = panel.Visible || bot.Meal != null;
-            c.Dragging = bot.IsDragging;
+            c.Dragging = holding == Hand.Mini || holding == Hand.Cushion || seat.Thrown;
+            seat.Bounds = SystemInformation.VirtualScreen;   // a screen may have come or gone
+            c.Asleep = seat.Asleep;
             c.Locked = isLocked;
             // Let any walk already in progress finish, then stand to present the card or sing.
             c.Hold = CardUp() || CanSing();
             c.IsClawd = !look.IsCustom && (look.Avatar == "clawd" || look.Avatar == "custom");
-            // Music can animate with Play around off, so check Windows' animation preference for it too.
-            if (!look.Reduced && bot.Visible && (playOn || Json.Bool(Json.Obj(st, "music"), "show")))
+            // Mini flies and sings with Play around off too, so Windows' animation preference is always asked for.
+            if (!look.Reduced && bot.Visible)
             {
                 bool wasOff = animationsOff;
                 if (now >= checkPowerAt)
@@ -2553,25 +2489,22 @@ namespace MiniBot
             c.Reduced = look.Reduced || animationsOff;
             c.FullScreen = fullScreen;
             c.LowBattery = lowBattery;
-            player.Bot = new Size(bot.Width, Painter.FeetY(look));
+            player.Bot = FootSize();
             player.Cell = Math.Max(1, Painter.BodyPx(look.Size) / 24);
             lastContext = c;
             OfferHeld(now, c);
+            if (homeIsGuest && (c.FullScreen || !c.PlayOn || c.Reduced || controlStatus != "off")) GoToChosen();
             player.Tick(now, c, MoveList(profile));
 
-            bot.ShowName = !player.IsAway;
-            // The walk beside a pointed spot moves the bot itself, as it always has; so does a hand dragging it.
-            bool pointing = pointUntil != DateTime.MinValue || walked || walkStart != DateTime.MinValue;
-            if (bot.Visible && !bot.IsDragging && !bot.IsPressed && !pointing)
-            {
-                var want = player.Location ?? homeLocation;
-                if (bot.Location != want) bot.Location = want;
-            }
             PlaceMusicCard(now);
             var pose = MusicPose(now) ?? player.Pose;
+            PerchFor(pose);
+            NoticeRest(c, now);
+            pose = pose ?? SeatPose(c);
             look.Override = pose;
             bot.Look.Override = pose;
-            if (draw && bot.Visible) bot.Redraw(clock.Elapsed.TotalSeconds, false);
+            if (seat.Moving) frames.Run();
+            if (draw && bot.Visible) DrawSeat(false);
             if (player.Saying != null && bot.Visible) bubble.Say(player.Saying, ArtBounds(), CurrentPalette());
             else bubble.Clear();
         }
@@ -2808,6 +2741,7 @@ namespace MiniBot
             if (lookKey != null) lookKey.Dispose();
             if (summarizeKey != null) summarizeKey.Dispose();
             if (terminalKey != null) terminalKey.Dispose();
+            CleanupSeat();
             if (preview != null && !preview.IsDisposed) preview.Dispose();
             if (teach != null && !teach.IsDisposed) teach.Dispose();
             if (bubble != null && !bubble.IsDisposed) bubble.Dispose();
